@@ -5,7 +5,8 @@ mod audio;
 mod ui;
 
 use rgpui::{
-    App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, size, px, prelude::*,
+    App, Bounds, TitlebarOptions, TrayIconEvent, TrayMenuItem, WindowBounds, WindowOptions, size, px,
+    prelude::*,
 };
 use rgpui_component::ActiveTheme;
 use rgpui_platform::application;
@@ -19,13 +20,36 @@ fn main() {
         rgpui_component::init(cx);
         rgpui_tokio::init(cx);
 
-        // 所有窗口关闭后退出程序
-        cx.on_window_closed(|cx, _id| {
-            if cx.windows().is_empty() {
-                cx.quit();
+        // 关闭窗口只是隐藏到托盘,不退出;仅托盘菜单「退出」才真正退出。
+        cx.set_keep_alive_without_windows(true);
+
+        // 系统托盘:工具提示 + 右键菜单。
+        cx.set_tray_tooltip("record_rs 录音工具");
+        cx.set_tray_menu(vec![
+            TrayMenuItem::Action {
+                label: "显示窗口".into(),
+                id: "show_window".into(),
+            },
+            TrayMenuItem::Separator,
+            TrayMenuItem::Action {
+                label: "退出".into(),
+                id: "quit".into(),
+            },
+        ]);
+
+        // 左键 / 双击托盘图标 → 唤出主界面。
+        cx.on_tray_icon_event(|event, cx| {
+            if matches!(event, TrayIconEvent::LeftClick | TrayIconEvent::DoubleClick) {
+                show_window(cx);
             }
-        })
-        .detach();
+        });
+
+        // 托盘右键菜单动作。
+        cx.on_tray_menu_action(|id, cx| match id.as_ref() {
+            "show_window" => show_window(cx),
+            "quit" => cx.quit(),
+            _ => {}
+        });
 
         let bounds = Bounds::centered(None, size(px(560.0), px(660.0)), cx);
         cx.open_window(
@@ -38,6 +62,12 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
+                // 点关闭按钮时隐藏到托盘而非销毁窗口。
+                window.on_window_should_close(cx, |window, _cx| {
+                    window.hide_window();
+                    false
+                });
+
                 let view = cx.new(ui::RecorderApp::new);
                 cx.new(|cx| {
                     rgpui_component::Root::new(view, window, cx).bg(cx.theme().background)
@@ -46,4 +76,12 @@ fn main() {
         )
         .unwrap();
     });
+}
+
+/// 唤出主界面:窗口存在则激活显示;不存在(理论上不会)则不再重建,
+/// 保持托盘驻留。
+fn show_window(cx: &mut App) {
+    if let Some(&handle) = cx.windows().first() {
+        let _ = cx.update_window(handle, |_, window, _| window.activate_window());
+    }
 }

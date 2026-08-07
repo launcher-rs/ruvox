@@ -19,7 +19,7 @@ pub struct RecordResult {
     pub duration: f64,
 }
 
-/// 一条录制历史记录,持久化到配置文件(`recordings/history.json`)。
+/// 一条录制历史记录,持久化到配置文件(`%APPDATA%\record_rs\history.json`)。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     pub device: String,   // 设备名
@@ -55,6 +55,19 @@ pub fn recordings_dir() -> Result<String, String> {
     let dir = std::env::current_dir()
         .map_err(|e| e.to_string())?
         .join("recordings");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 应用配置目录的绝对路径(`%APPDATA%\record_rs`),不存在则自动创建。
+///
+/// 与录音文件分开存放:设置(settings.json)与历史(history.json)这类
+/// 缓存不随 `recordings` 目录混在一起。
+pub fn config_dir() -> Result<String, String> {
+    let base = std::env::var("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
+    let dir = base.join("record_rs");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.to_string_lossy().into_owned())
 }

@@ -26,7 +26,6 @@ pub struct RecorderApp {
     selected: usize,
     all: bool,
     format: audio::OutputFormat,           // 输出格式
-    keep_awake: bool,                      // 录制时阻止系统休眠
     active: Option<Arc<RecordingState>>,   // 进行中的录制
     history: Vec<audio::HistoryEntry>,     // 录制历史(持久化)
     message: SharedString,
@@ -36,8 +35,8 @@ impl RecorderApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let devices = audio::list_output_devices().unwrap_or_default();
         let save_dir = audio::recordings_dir().unwrap_or_else(|_| ".".into());
-        let settings = audio::load_settings(&save_dir);
-        let history = audio::load_history(&save_dir);
+        let settings = audio::load_settings();
+        let history = audio::load_history();
 
         // 循环定时器:录制期间每 100ms 重绘一次(更新耗时/电平)。
         // 注意:不能是单次触发,否则鼠标不移动时界面不再刷新。
@@ -61,22 +60,20 @@ impl RecorderApp {
             selected: settings.selected,
             all: settings.all,
             format: settings.format,
-            keep_awake: settings.keep_awake,
             active: None,
             history,
             message: SharedString::from(""),
         }
     }
 
-    /// 把当前界面选择写入 settings.json,下次启动恢复。
+    /// 把当前界面选择写入 settings.json(配置目录),下次启动恢复。
     fn persist_settings(&self) {
         let s = audio::Settings {
             format: self.format,
             selected: self.selected,
             all: self.all,
-            keep_awake: self.keep_awake,
         };
-        let _ = audio::save_settings(&self.save_dir, &s);
+        let _ = audio::save_settings(&s);
     }
 
     pub fn on_select(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -97,7 +94,7 @@ impl RecorderApp {
             audio::OutputFormat::Opus => "opus",
             audio::OutputFormat::Flac => "flac",
         };
-        match audio::start_recording(self.all, selected, &base, self.format, self.keep_awake) {
+        match audio::start_recording(self.all, selected, &base, self.format) {
             Ok(app) => {
                 self.active = Some(app);
                 self.message = SharedString::from(format!("正在录制 -> {base}.{ext}"));
@@ -152,7 +149,7 @@ impl RecorderApp {
 
         let mut history = audio::history::cap_entries(added);
         history.append(&mut self.history);
-        let _ = audio::save_history(&self.save_dir, &history);
+        let _ = audio::save_history(&history);
         self.history = history;
         msg
     }
@@ -310,33 +307,6 @@ impl Render for RecorderApp {
                             ),
                     ),
             )
-            // ===== 录制设置 =====
-            .child(
-                GroupBox::new()
-                    .title(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("录制设置"))
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_2()
-                            .p_2()
-                            .child(
-                                Switch::new("keep_awake")
-                                    .label("录制时阻止系统休眠")
-                                    .checked(self.keep_awake)
-                                    .on_click(cx.listener(|this, checked, _w, cx| {
-                                        this.keep_awake = *checked;
-                                        this.persist_settings();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(rgb(0x9ca3af))
-                                    .child("开启后长时录制不会被系统休眠中断(显示器仍可正常熄灭)。"),
-                            ),
-                    ),
-            )
             // ===== 控制区 =====
             .child(
                 div()
@@ -491,9 +461,26 @@ fn format_size(bytes: u64) -> String {
     }
 }
 
+/// 系统时区相对 UTC 的偏移秒数(东八区为 +8h → 28800)。
+///
+/// 通过 `GetTimeZoneInformation` 读取,`Bias`(分钟)= UTC − 本地,
+/// 因此偏移 = −Bias × 60;处于夏令时区时用 `Bias + DaylightBias`。
+fn utc_offset_secs() -> i64 {
+    use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+
+    let mut tz: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
+    let id = unsafe { GetTimeZoneInformation(&mut tz) };
+    if id == u32::MAX {
+        return 0;
+    }
+    // TIME_ZONE_ID_DAYLIGHT = 2
+    let bias = if id == 2 { tz.Bias + tz.DaylightBias } else { tz.Bias };
+    -(bias as i64) * 60
+}
+
 /// Unix 秒 → "YYYY-MM-DD HH:MM"(本地墙上时钟,不依赖 chrono)。
 fn format_datetime(unix: u64) -> String {
-    let secs = unix as i64;
+    let secs = unix as i64 + utc_offset_secs();
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);
     let hh = secs_of_day / 3600;
@@ -518,7 +505,8 @@ fn timestamp() -> String {
     let secs = now
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
+        .unwrap_or(0) as i64
+        + utc_offset_secs();
 
     let days = secs.div_euclid(86_400);
     let secs_of_day = secs.rem_euclid(86_400);

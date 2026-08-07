@@ -19,6 +19,6 @@ pub mod pipeline;
 pub mod resample;
 
 pub use config::{OutputFormat, Settings, load_settings, save_settings};
-pub use device::{DeviceInfo, HistoryEntry, RecordResult, list_output_devices, recordings_dir};
+pub use device::{DeviceInfo, HistoryEntry, RecordResult, config_dir, list_output_devices, recordings_dir};
 pub use history::{load_history, save_history};
 pub use pipeline::{RecordingState, start_recording, stop_and_finalize};

@@ -64,8 +64,6 @@ pub struct Settings {
     pub format: OutputFormat,
     pub selected: usize,
     pub all: bool,
-    /// 录制期间阻止系统休眠。
-    pub keep_awake: bool,
 }
 
 impl Default for Settings {
@@ -74,16 +72,26 @@ impl Default for Settings {
             format: OutputFormat::Opus,
             selected: 0,
             all: false,
-            keep_awake: true,
         }
     }
 }
 
 const SETTINGS_FILE: &str = "settings.json";
 
+/// 设置文件完整路径(位于应用配置目录)。
+fn settings_path() -> Option<std::path::PathBuf> {
+    super::config_dir().ok().map(|dir| {
+        std::path::Path::new(&dir)
+            .join(SETTINGS_FILE)
+            .to_owned()
+    })
+}
+
 /// 读取设置;文件不存在或解析失败时返回默认值。
-pub fn load_settings(save_dir: &str) -> Settings {
-    let path = std::path::Path::new(save_dir).join(SETTINGS_FILE);
+pub fn load_settings() -> Settings {
+    let Some(path) = settings_path() else {
+        return Settings::default();
+    };
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => Settings::default(),
@@ -91,8 +99,8 @@ pub fn load_settings(save_dir: &str) -> Settings {
 }
 
 /// 保存设置。
-pub fn save_settings(save_dir: &str, settings: &Settings) -> Result<(), String> {
-    let path = std::path::Path::new(save_dir).join(SETTINGS_FILE);
+pub fn save_settings(settings: &Settings) -> Result<(), String> {
+    let path = settings_path().ok_or("无法定位配置目录")?;
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| e.to_string())
 }
