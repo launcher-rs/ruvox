@@ -116,12 +116,16 @@ impl Render for RecorderApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.active.is_some();
         let (elapsed, peak) = if let Some(app) = &self.active {
-            (app.elapsed_secs(), app.peak_percent())
+            (app.elapsed_secs(), app.take_peak_percent())
         } else {
             (0, 0)
         };
 
         let meter_color = if recording { rgb(0x22c55e) } else { rgb(0x4b5563) };
+
+        // Perceptual level curve: strongly boost low/mid peaks so the meter
+        // swings visibly even when the recorded signal is not near full scale.
+        let meter_value = ((peak as f32 / 100.0).powf(0.3) * 100.0).min(100.0) as u32;
 
         let start_btn = Button::new("start")
             .primary()
@@ -254,7 +258,7 @@ impl Render for RecorderApp {
                     )
                     .child(
                         Progress::new("meter")
-                            .value(peak as f32 / 100.0)
+                            .value(meter_value as f32)
                             .color(meter_color)
                             .bg(rgb(0x1f2937)),
                     ),

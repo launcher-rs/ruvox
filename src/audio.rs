@@ -282,8 +282,10 @@ impl RecordingState {
         self.started.elapsed().as_secs()
     }
 
-    pub fn peak_percent(&self) -> u32 {
-        self.peak.load(Ordering::Relaxed)
+    /// Read the accumulated peak and reset it, so the meter fluctuates like the
+    /// CLI's level bar instead of staying stuck at the highest value.
+    pub fn take_peak_percent(&self) -> u32 {
+        self.peak.swap(0, Ordering::Relaxed)
     }
 }
 
