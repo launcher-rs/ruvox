@@ -1,3 +1,4 @@
+// 系统音频回环录制 GUI（rgpui + rgpui-component）
 mod audio;
 
 use std::sync::Arc;
@@ -20,14 +21,15 @@ use rgpui_platform::application;
 
 use audio::RecordingState;
 
+/// 主界面状态
 struct RecorderApp {
-    devices: Vec<audio::DeviceInfo>,
-    save_dir: String,
-    selected: usize,
-    all: bool,
-    active: Option<Arc<RecordingState>>,
-    results: Vec<audio::RecordResult>,
-    message: SharedString,
+    devices: Vec<audio::DeviceInfo>,       // 可用的输出（回环）设备列表
+    save_dir: String,                      // 录音保存目录
+    selected: usize,                       // 当前选中的设备下标
+    all: bool,                             // 是否录制所有设备
+    active: Option<Arc<RecordingState>>,   // 进行中的录制会话
+    results: Vec<audio::RecordResult>,     // 已完成的录制结果
+    message: SharedString,                 // 底部状态提示文字
 }
 
 impl RecorderApp {
@@ -35,7 +37,7 @@ impl RecorderApp {
         let devices = audio::list_output_devices().unwrap_or_default();
         let save_dir = audio::recordings_dir().unwrap_or_else(|_| ".".into());
 
-        // Ticker: redraw ~10x/s while recording so the meter/elapsed stay live.
+        // 定时器：录制期间每秒重绘约 10 次，让电平表/计时保持实时刷新。
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let _ = this.update(cx, |app, cx| {
@@ -57,12 +59,14 @@ impl RecorderApp {
         }
     }
 
+    /// 选择某个设备作为录制目标
     fn on_select(&mut self, index: usize, cx: &mut Context<Self>) {
         self.selected = index;
         self.all = false;
         cx.notify();
     }
 
+    /// 开始录制
     fn on_start(&mut self, cx: &mut Context<Self>) {
         if self.active.is_some() {
             return;
@@ -81,6 +85,7 @@ impl RecorderApp {
         cx.notify();
     }
 
+    /// 停止录制并在后台完成收尾（写文件头、转 Opus）
     fn on_stop(&mut self, cx: &mut Context<Self>) {
         let Some(app) = self.active.take() else {
             return;
@@ -99,6 +104,7 @@ impl RecorderApp {
         .detach();
     }
 
+    /// 用资源管理器打开保存目录
     fn on_open_folder(&self) {
         let _ = std::process::Command::new("explorer.exe").arg(&self.save_dir).spawn();
     }
@@ -106,6 +112,7 @@ impl RecorderApp {
 
 impl Drop for RecorderApp {
     fn drop(&mut self) {
+        // 窗口关闭时若仍在录制，则先收尾保存，避免数据丢失
         if let Some(app) = self.active.take() {
             let _ = audio::stop_and_finalize(&app);
         }
@@ -114,6 +121,7 @@ impl Drop for RecorderApp {
 
 impl Render for RecorderApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 当前是否正在录制，以及录制中的已用时与实时峰值
         let recording = self.active.is_some();
         let (elapsed, peak) = if let Some(app) = &self.active {
             (app.elapsed_secs(), app.take_peak_percent())
@@ -123,8 +131,7 @@ impl Render for RecorderApp {
 
         let meter_color = if recording { rgb(0x22c55e) } else { rgb(0x4b5563) };
 
-        // Perceptual level curve: strongly boost low/mid peaks so the meter
-        // swings visibly even when the recorded signal is not near full scale.
+        // 感知电平曲线：对低/中音量做增强，使电平表在信号未到满幅时也有明显摆动。
         let meter_value = ((peak as f32 / 100.0).powf(0.3) * 100.0).min(100.0) as u32;
 
         let start_btn = Button::new("start")
@@ -150,7 +157,7 @@ impl Render for RecorderApp {
             .size_full()
             .p_4()
             .gap_3()
-            // Header
+            // 顶栏：标题 + 保存目录 + 状态标签 + 打开文件夹
             .child(
                 div()
                     .h_flex()
@@ -188,7 +195,7 @@ impl Render for RecorderApp {
                     ),
             )
             .child(Separator::horizontal())
-            // Device selection
+            // 设备选择区：设备列表 + “录制所有设备”开关
             .child(
                 div()
                     .v_flex()
@@ -225,7 +232,7 @@ impl Render for RecorderApp {
                     ),
             )
             .child(Separator::horizontal())
-            // Controls
+            // 控制区：开始 / 停止按钮 + 状态提示
             .child(
                 div()
                     .h_flex()
@@ -242,7 +249,7 @@ impl Render for RecorderApp {
                     .when(stopping, |this| this.child(Spinner::new()))
                     .child(div().text_sm().child(self.message.clone())),
             )
-            // Status / meter
+            // 状态区：计时 / 峰值 / 录制模式 + 实时电平表
             .child(
                 div()
                     .v_flex()
@@ -264,7 +271,7 @@ impl Render for RecorderApp {
                     ),
             )
             .child(Separator::horizontal())
-            // Results
+            // 录制结果列表
             .child(
                 div()
                     .id("results")
@@ -297,10 +304,11 @@ impl Render for RecorderApp {
 fn main() {
     let app = application().with_assets(Assets);
     app.run(|cx: &mut App| {
-        // Must be called before using any GPUI Component features.
+        // 必须先初始化组件库，再使用任何 rgpui-component 功能。
         rgpui_component::init(cx);
         rgpui_tokio::init(cx);
 
+        // 所有窗口关闭后退出程序
         cx.on_window_closed(|cx, _id| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -329,7 +337,7 @@ fn main() {
     });
 }
 
-/// Extract the file name portion of a path for display.
+/// 取路径中的文件名部分用于界面显示。
 fn file_name(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
@@ -337,7 +345,7 @@ fn file_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// Local wall-clock timestamp `YYYYMMDD-HHMMSS` (no external chrono dependency).
+/// 本地墙上时钟时间戳 `YYYYMMDD-HHMMSS`（不依赖外部 chrono 库）。
 fn timestamp() -> String {
     let now = std::time::SystemTime::now();
     let secs = now
@@ -351,7 +359,7 @@ fn timestamp() -> String {
     let mm = (secs_of_day % 3600) / 60;
     let ss = secs_of_day % 60;
 
-    // Civil-from-days (Howard Hinnant's algorithm) for year/month/day.
+    // 从“自公历纪元起的天数”换算年/月/日（Howard Hinnant 算法）。
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;

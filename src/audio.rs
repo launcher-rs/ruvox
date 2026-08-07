@@ -18,15 +18,14 @@ use windows_sys::Win32::System::Console::{
     CTRL_SHUTDOWN_EVENT,
 };
 
-/// How often recorded data is flushed to disk (and the WAV header updated)
-/// so that an interrupted process still leaves a playable file.
+/// 录音数据刷新到磁盘（并更新 WAV 文件头）的间隔，
+/// 这样即使进程被中断，留下的仍然是可以播放的文件。
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-/// A minimal 16-bit PCM WAV writer.
+/// 一个极简的 16 位 PCM WAV 写入器。
 ///
-/// The data is written through a `BufWriter`; [`flush`](Self::flush) pushes it
-/// to disk and patches the RIFF/data sizes, so a crash mid-recording leaves a
-/// valid WAV.
+/// 数据通过 `BufWriter` 写入；[`flush`](Self::flush) 会把缓冲推到磁盘并修正
+/// RIFF/data 大小字段，因此录音中途崩溃也会留下一个有效的 WAV 文件。
 pub struct WavWriter {
     file: BufWriter<File>,
     channels: u16,
@@ -118,7 +117,7 @@ impl Drop for WavWriter {
     }
 }
 
-/// Writes any sample format to i16, and computes peak amplitude for the meter.
+/// 把任意采样格式转为 i16，同时计算用于电平表的峰值幅度。
 fn write_buffer<T>(wav: &mut WavWriter, data: &Data, peak: &AtomicU32) -> Result<(), Box<dyn std::error::Error>>
 where
     T: SizedSample,
@@ -174,13 +173,15 @@ pub struct DeviceInfo {
     pub name: String,
 }
 
+/// 一次录制的最终结果
 pub struct RecordResult {
-    pub name: String,
-    pub wav: String,
-    pub opus: String,
-    pub duration: f64,
+    pub name: String,     // 设备名
+    pub wav: String,      // WAV 文件路径
+    pub opus: String,     // Opus 文件路径（可能为空）
+    pub duration: f64,    // 时长（秒）
 }
 
+/// 列出所有可用的输出设备（用于回环录制）。
 pub fn list_output_devices() -> Result<Vec<DeviceInfo>, String> {
     let host = cpal::default_host();
     let mut out = Vec::new();
@@ -192,10 +193,10 @@ pub fn list_output_devices() -> Result<Vec<DeviceInfo>, String> {
     Ok(out)
 }
 
-/// Absolute path of the default recordings folder, creating it on demand.
+/// 默认录音目录的绝对路径，不存在则自动创建。
 ///
-/// Uses a `recordings` subdirectory of the current directory so recordings
-/// never land in an unexpected root, and reports the full path for the UI.
+/// 使用当前目录下的 `recordings` 子目录，避免录音落到意外的根目录，
+/// 并向上层界面返回完整路径。
 pub fn recordings_dir() -> Result<String, String> {
     let dir = std::env::current_dir()
         .map_err(|e| e.to_string())?
@@ -204,9 +205,9 @@ pub fn recordings_dir() -> Result<String, String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// A recording session on a single device: its stream plus the WAV writer it feeds.
+/// 单个设备上的录音会话：包含音频流及其驱动的 WAV 写入器。
 struct Session {
-    #[allow(dead_code)] // kept alive for the duration of recording
+    #[allow(dead_code)] // 录音期间需保持流存活
     stream: Stream,
     name: String,
     writer: Arc<Mutex<WavWriter>>,
@@ -215,6 +216,7 @@ struct Session {
     path: String,
 }
 
+/// 在单个设备上打开一个回环输入流，并写入 WAV。
 fn open_session(device: &Device, output: &str, peak: Arc<AtomicU32>) -> Result<Session, Box<dyn std::error::Error>> {
     let name = device_name(device);
     let name_err = name.clone();
@@ -254,7 +256,7 @@ fn open_session(device: &Device, output: &str, peak: Arc<AtomicU32>) -> Result<S
     })
 }
 
-/// Estimate a sensible output filename given the default name and a device index.
+/// 根据默认文件名与设备下标生成合理的输出文件名（如 `xxx-0.wav`）。
 fn output_for(output: &str, index: usize) -> String {
     let p = std::path::Path::new(output);
     let stem = p
@@ -268,27 +270,29 @@ fn output_for(output: &str, index: usize) -> String {
     }
 }
 
-/// Shared handle to an in-progress recording, safe to use across threads.
+/// 正在进行的录制的共享句柄，可安全跨线程使用。
 pub struct RecordingState {
-    pub peak: Arc<AtomicU32>,
-    pub started: Instant,
-    stop: Arc<AtomicBool>,
-    sessions: Arc<Mutex<Option<Vec<Session>>>>,
-    flush_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    pub peak: Arc<AtomicU32>,          // 实时电平峰值（0-100）
+    pub started: Instant,              // 开始时间
+    stop: Arc<AtomicBool>,             // 停止标志
+    sessions: Arc<Mutex<Option<Vec<Session>>>>, // 当前会话（停止后置为 None）
+    flush_thread: Mutex<Option<std::thread::JoinHandle<()>>>, // 定期刷盘线程
 }
 
 impl RecordingState {
+    /// 已录制秒数
     pub fn elapsed_secs(&self) -> u64 {
         self.started.elapsed().as_secs()
     }
 
-    /// Read the accumulated peak and reset it, so the meter fluctuates like the
-    /// CLI's level bar instead of staying stuck at the highest value.
+    /// 读取累计峰值并清零，使电平表随声音上下摆动，
+    /// 而不是一直停留在最高值。
     pub fn take_peak_percent(&self) -> u32 {
         self.peak.swap(0, Ordering::Relaxed)
     }
 }
 
+/// 启动录制：可为单个选中设备或所有输出设备。
 pub fn start_recording(
     all: bool,
     selected: Option<usize>,
@@ -324,6 +328,8 @@ pub fn start_recording(
         return Err("could not open any loopback stream".into());
     }
 
+    // 后台刷盘线程：每 1 秒把数据写入磁盘并修正文件头，
+    // 进程意外退出时最多丢失约 1 秒音频。
     let stop = Arc::new(AtomicBool::new(false));
     let sessions_shared = Arc::new(Mutex::new(Some(sessions)));
     let (s1, s2) = (Arc::clone(&sessions_shared), Arc::clone(&stop));
@@ -360,7 +366,7 @@ pub fn start_recording(
     }))
 }
 
-/// Stop the recording, join the flusher, finalize every WAV and return the results.
+/// 停止录音：设置停止标志、等待刷盘线程退出、收尾每个 WAV 并返回结果。
 pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
     app.stop.store(true, Ordering::Relaxed);
     if let Ok(mut ft) = app.flush_thread.lock() {
@@ -373,7 +379,7 @@ pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
         Err(p) => p.into_inner(),
     };
     let sessions = guard.take().unwrap_or_default();
-    sessions
+    let results = sessions
         .into_iter()
         .map(|s| {
             let duration = {
@@ -392,7 +398,14 @@ pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
                 duration,
             }
         })
-        .collect()
+        .collect();
+
+    // 释放 ctrl-handler 中持有的全局引用，使 WavWriter（及其 File 句柄）
+    // 被释放，WAV 文件不再被占用，可立即播放。
+    if let Ok(mut writers) = GLOBAL_WRITERS.lock() {
+        writers.clear();
+    }
+    results
 }
 
 fn flush_sessions(sessions: &[Session]) {
@@ -403,10 +416,11 @@ fn flush_sessions(sessions: &[Session]) {
     }
 }
 
-// --- Console control handler: flush everything on Ctrl+C / window close -----
+// --- 控制台控制处理器：Ctrl+C / 关闭窗口时刷新所有数据 ----------------------
 
 static GLOBAL_WRITERS: Mutex<Vec<Arc<Mutex<WavWriter>>>> = Mutex::new(Vec::new());
 
+/// 在进程被终止前把所有 WAV 刷到磁盘，避免丢数据。
 unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> BOOL {
     if let Ok(writers) = GLOBAL_WRITERS.lock() {
         for w in writers.iter() {
@@ -435,11 +449,11 @@ fn register_writer(writer: Arc<Mutex<WavWriter>>) {
 
 // ============================ WAV -> OPUS ====================================
 
-const OPUS_SAMPLE_RATE: u32 = 48_000; // Opus decodes at 48 kHz regardless of input
-const OPUS_FRAME: usize = 960; // 20 ms at 48 kHz
+const OPUS_SAMPLE_RATE: u32 = 48_000; // Opus 无论输入如何，解码时固定为 48 kHz
+const OPUS_FRAME: usize = 960;        // 48 kHz 下 20 ms 的采样数
 const OGG_PAGE_THRESHOLD: usize = 4096;
 
-/// Reads a 16-bit PCM WAV file into interleaved samples.
+/// 读取 16 位 PCM WAV 文件为交织采样数据。
 fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
     let buf = std::fs::read(path).map_err(|e| e.to_string())?;
     if buf.len() < 44 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
@@ -452,7 +466,7 @@ fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
         return Err(format!("unsupported bit depth: {bits}"));
     }
 
-    // Locate the "data" chunk.
+    // 定位 "data" 数据块。
     let mut pos = 12usize;
     let mut data = None;
     while pos + 8 <= buf.len() {
@@ -475,12 +489,12 @@ fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
     Ok((channels, sample_rate, samples))
 }
 
-/// Convert `i16` interleaved samples to `f32` amplitude (interleaved).
+/// 把 `i16` 交织采样转换为 `f32` 幅度（仍为交织排列）。
 fn to_f32(samples: &[i16]) -> Vec<f32> {
     samples.iter().map(|&s| f32::from(s) / 32768.0).collect()
 }
 
-/// Downmix and resample per-channel to the Opus sample rate (48 kHz).
+/// 按通道解交织、降混并重采样到 Opus 采样率（48 kHz）。
 fn preprocess(
     interleaved: &[f32],
     channels: u16,
@@ -492,7 +506,7 @@ fn preprocess(
         return Ok((nch, Vec::new()));
     }
 
-    // De-interleave, keeping the first `nch` channels (mono/stereo).
+    // 解交织，仅保留前 `nch` 个声道（单声道/立体声）。
     let mut planes: Vec<Vec<f32>> = (0..nch)
         .map(|c| {
             (0..total)
@@ -501,7 +515,7 @@ fn preprocess(
         })
         .collect();
 
-    // Resample from src_rate -> OPUS_SAMPLE_RATE.
+    // 从 src_rate 重采样到 OPUS_SAMPLE_RATE。
     if src_rate != OPUS_SAMPLE_RATE {
         let ratio = f64::from(src_rate) / f64::from(OPUS_SAMPLE_RATE);
         let out_len = ((total as f64) / ratio).round() as usize;
@@ -510,7 +524,7 @@ fn preprocess(
         }
     }
 
-    // Re-interleave.
+    // 重新交织为单/双声道。
     let per = planes[0].len();
     let mut out = Vec::with_capacity(per * nch);
     for i in 0..per {
@@ -521,7 +535,7 @@ fn preprocess(
     Ok((nch, out))
 }
 
-/// Simple linear-resampling of a single channel.
+/// 对单个声道做简单线性重采样。
 fn resample_plane(src: &[f32], ratio: f64, out_len: usize) -> Vec<f32> {
     if src.len() == out_len {
         return src.to_vec();
@@ -538,7 +552,7 @@ fn resample_plane(src: &[f32], ratio: f64, out_len: usize) -> Vec<f32> {
     out
 }
 
-// --- Minimal Ogg page writer -------------------------------------------------
+// --- 极简 Ogg 页写入器 --------------------------------------------------------
 
 fn ogg_crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
@@ -559,7 +573,7 @@ fn ogg_crc(table: &[u32; 256], data: &[u8], mut crc: u32) -> u32 {
     crc
 }
 
-/// Assemble an Ogg page from complete packets, producing a proper lacing table.
+/// 由完整的数据包组装一个 Ogg 页，生成正确的 lacing 表。
 fn ogg_page_packets(
     header_type: u8,
     granule: u64,
@@ -596,7 +610,7 @@ fn ogg_page_packets(
     page
 }
 
-/// Lacing segments for a single whole packet (no cross-page continuation here).
+/// 单个完整数据包的 lacing 分段（这里不做跨页续传）。
 fn ogg_lace_single(p: &[u8]) -> Vec<u8> {
     let mut segs = Vec::new();
     let mut remaining = p.len();
@@ -621,12 +635,12 @@ fn ogg_lace_single(p: &[u8]) -> Vec<u8> {
     fn opus_head(channels: u8, preskip: u16) -> Vec<u8> {
     let mut h = Vec::with_capacity(19);
     h.extend_from_slice(b"OpusHead");
-    h.push(1); // version
+    h.push(1); // 版本
     h.push(channels);
-    h.extend_from_slice(&preskip.to_le_bytes()); // pre-skip (encoder lookahead)
+    h.extend_from_slice(&preskip.to_le_bytes()); // pre-skip（编码器前视采样）
     h.extend_from_slice(&OPUS_SAMPLE_RATE.to_le_bytes());
-    h.extend_from_slice(&0u16.to_le_bytes()); // output gain
-    h.push(0); // mapping family
+    h.extend_from_slice(&0u16.to_le_bytes()); // 输出增益
+    h.push(0); // 映射家族（0 = 单声道/立体声）
     h
 }
 
@@ -636,11 +650,11 @@ fn opus_tags() -> Vec<u8> {
     t.extend_from_slice(b"OpusTags");
     t.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
     t.extend_from_slice(vendor);
-    t.extend_from_slice(&0u32.to_le_bytes()); // no user comments
+    t.extend_from_slice(&0u32.to_le_bytes()); // 无用户注释
     t
 }
 
-/// Encode the given interleaved f32 audio (48k, 1/2ch) into an Ogg-Opus file.
+/// 把交织 f32 音频（48k、1/2 声道）编码成 Ogg-Opus 文件。
 fn encode_opus_to(
     file: &mut dyn std::io::Write,
     interleaved: &[f32],
@@ -656,17 +670,17 @@ fn encode_opus_to(
 
     let serial = 0x52_75_7374u32; // "Rust"
     let mut seq = 0u32;
-    // BOS page: OpusHead.
+    // BOS 页：OpusHead。
     let head = ogg_page_packets(0x02, 0, serial, seq, &vec![opus_head(channels as u8, preskip)]);
     file.write_all(&head).map_err(|e| e.to_string())?;
     seq += 1;
-    // OpusTags page.
+    // OpusTags 页。
     let tags = ogg_page_packets(0x00, 0, serial, seq, &vec![opus_tags()]);
     file.write_all(&tags).map_err(|e| e.to_string())?;
     seq += 1;
 
-    // Encode 20 ms frames (pad the last one with silence), keeping packet
-    // boundaries exact so every page holds only complete packets.
+    // 编码 20 ms 帧（最后一帧不足则用静音补齐），保持数据包边界精确，
+    // 使每页只包含完整的数据包。
     let frame = OPUS_FRAME * channels;
     let total_frames = (interleaved.len() + frame - 1) / frame;
 
@@ -700,7 +714,7 @@ fn encode_opus_to(
         let n = enc.encode_float(&block, &mut out).map_err(|e| e.to_string())?;
         packets.push(out[..n].to_vec());
         page_bytes += n;
-        fed += OPUS_FRAME as u64; // one 20 ms frame per encode call
+        fed += OPUS_FRAME as u64; // 每次编码调用代表一个 20 ms 帧
 
         if page_bytes >= OGG_PAGE_THRESHOLD {
             flush_page(
@@ -715,7 +729,7 @@ fn encode_opus_to(
         }
     }
 
-    // Final page (EOS). Granule equals total decodable samples after pre-skip.
+    // 最后一页（EOS）。granule 等于 pre-skip 之后的总可解码采样数。
     flush_page(
         file,
         &mut packets,
@@ -729,8 +743,8 @@ fn encode_opus_to(
     Ok(())
 }
 
-/// Convert a recorded 16-bit PCM WAV into a playable .opus (Ogg-Opus) file,
-/// keeping the WAV unchanged. Returns the opus path.
+/// 把录制的 16 位 PCM WAV 转成可播放的 .opus（Ogg-Opus）文件，
+/// 原 WAV 保持不变。返回 opus 路径。
 fn wav_to_opus(wav_path: &str) -> Result<String, String> {
     let (channels, sample_rate, samples) = read_wav_pcm(wav_path)?;
     let interleaved = to_f32(&samples);
