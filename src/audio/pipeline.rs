@@ -138,6 +138,21 @@ fn device_name(device: &cpal::Device) -> String {
         .unwrap_or_else(|_| "(unnamed)".into())
 }
 
+/// 录制期间阻止系统睡眠(长时间息屏/休眠会中断录音)。
+///
+/// 通过 `SetThreadExecutionState(ES_SYSTEM_REQUIRED)` 请求系统保持唤醒;
+/// 只保系统不休眠,不阻止息屏(显示器关闭不影响录音,也更省电)。
+/// 进程退出后该请求自动失效,不会把系统永久锁在唤醒态。
+fn keep_system_awake(active: bool) {
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, EXECUTION_STATE, SetThreadExecutionState,
+    };
+    let flags: EXECUTION_STATE = if active { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS };
+    unsafe {
+        SetThreadExecutionState(flags);
+    }
+}
+
 /// 根据默认文件名与设备下标生成输出文件名(`base-{index}.{ext}` 或 `base.{ext}`)。
 fn path_for(output_base: &str, index: usize, all: bool, ext: &str) -> String {
     if all {
@@ -172,12 +187,14 @@ impl RecordingState {
 }
 
 /// 启动录制:可为单个选中设备或所有输出设备。`output_base` 为完整路径、
-/// 不含扩展名;扩展名按 `format` 自动追加。
+/// 不含扩展名;扩展名按 `format` 自动追加。`keep_awake` 为 true 时录制期间
+/// 阻止系统休眠。
 pub fn start_recording(
     all: bool,
     selected: Option<usize>,
     output_base: &str,
     format: OutputFormat,
+    keep_awake: bool,
 ) -> Result<Arc<RecordingState>, String> {
     use cpal::traits::HostTrait;
 
@@ -214,6 +231,11 @@ pub fn start_recording(
         return Err("could not open any loopback stream".into());
     }
 
+    // 按设置决定是否在录制期间阻止系统休眠(避免长时录音被休眠中断)。
+    if keep_awake {
+        keep_system_awake(true);
+    }
+
     Ok(Arc::new(RecordingState {
         peak,
         started: Instant::now(),
@@ -232,6 +254,9 @@ pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
     };
     let sessions = guard.take().unwrap_or_default();
     drop(guard);
+
+    // 录音结束,恢复系统默认睡眠策略。
+    keep_system_awake(false);
 
     sessions
         .into_iter()

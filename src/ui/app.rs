@@ -26,6 +26,7 @@ pub struct RecorderApp {
     selected: usize,
     all: bool,
     format: audio::OutputFormat,           // 输出格式
+    keep_awake: bool,                      // 录制时阻止系统休眠
     active: Option<Arc<RecordingState>>,   // 进行中的录制
     history: Vec<audio::HistoryEntry>,     // 录制历史(持久化)
     message: SharedString,
@@ -60,6 +61,7 @@ impl RecorderApp {
             selected: settings.selected,
             all: settings.all,
             format: settings.format,
+            keep_awake: settings.keep_awake,
             active: None,
             history,
             message: SharedString::from(""),
@@ -72,6 +74,7 @@ impl RecorderApp {
             format: self.format,
             selected: self.selected,
             all: self.all,
+            keep_awake: self.keep_awake,
         };
         let _ = audio::save_settings(&self.save_dir, &s);
     }
@@ -94,7 +97,7 @@ impl RecorderApp {
             audio::OutputFormat::Opus => "opus",
             audio::OutputFormat::Flac => "flac",
         };
-        match audio::start_recording(self.all, selected, &base, self.format) {
+        match audio::start_recording(self.all, selected, &base, self.format, self.keep_awake) {
             Ok(app) => {
                 self.active = Some(app);
                 self.message = SharedString::from(format!("正在录制 -> {base}.{ext}"));
@@ -307,6 +310,33 @@ impl Render for RecorderApp {
                             ),
                     ),
             )
+            // ===== 录制设置 =====
+            .child(
+                GroupBox::new()
+                    .title(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("录制设置"))
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_2()
+                            .p_2()
+                            .child(
+                                Switch::new("keep_awake")
+                                    .label("录制时阻止系统休眠")
+                                    .checked(self.keep_awake)
+                                    .on_click(cx.listener(|this, checked, _w, cx| {
+                                        this.keep_awake = *checked;
+                                        this.persist_settings();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(rgb(0x9ca3af))
+                                    .child("开启后长时录制不会被系统休眠中断(显示器仍可正常熄灭)。"),
+                            ),
+                    ),
+            )
             // ===== 控制区 =====
             .child(
                 div()
@@ -333,7 +363,7 @@ impl Render for RecorderApp {
                             .h_flex()
                             .items_center()
                             .gap_2()
-                            .child(Tag::secondary().child(format!("已录制 {elapsed} 秒")))
+                            .child(Tag::secondary().child(format!("已录制 {}", format_duration(elapsed as f64))))
                             .child(Tag::secondary().child(format!("峰值 {peak}%"))),
                     )
                     .child(
@@ -396,8 +426,8 @@ impl Render for RecorderApp {
                                                             div()
                                                                 .text_color(rgb(0x9ca3af))
                                                                 .child(format!(
-                                                                    "{:.1}s · {}",
-                                                                    h.duration,
+                                                                    "{} · {}",
+                                                                    format_duration(h.duration),
                                                                     format_size(h.size_bytes)
                                                                 )),
                                                         ),
@@ -431,6 +461,21 @@ fn open_file(path: &str) {
     let _ = std::process::Command::new("cmd")
         .args(["/c", "start", "", path])
         .spawn();
+}
+
+/// 时长转为友好格式:<60 秒显示「N 秒」,否则「MM:SS」,超 1 小时「H:MM:SS」。
+fn format_duration(secs: f64) -> String {
+    let t = secs.round().max(0.0) as u64;
+    let h = t / 3600;
+    let m = (t % 3600) / 60;
+    let s = t % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else if t >= 60 {
+        format!("{m:02}:{s:02}")
+    } else {
+        format!("{s} 秒")
+    }
 }
 
 /// 人类可读的文件大小。

@@ -64,6 +64,8 @@ pub struct Settings {
     pub format: OutputFormat,
     pub selected: usize,
     pub all: bool,
+    /// 录制期间阻止系统休眠。
+    pub keep_awake: bool,
 }
 
 impl Default for Settings {
@@ -72,6 +74,7 @@ impl Default for Settings {
             format: OutputFormat::Opus,
             selected: 0,
             all: false,
+            keep_awake: true,
         }
     }
 }
