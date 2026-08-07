@@ -7,15 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rgpui::prelude::*;
-use rgpui::{Context, FontWeight, SharedString, Window, div, rgb};
-use rgpui_component::button::{Button, ButtonVariants};
+use rgpui::{Context, FontWeight, SharedString, Window, div, px, rgb};
+use rgpui_component::button::{Button, ButtonVariant, ButtonVariants};
+use rgpui_component::dialog::DialogButtonProps;
 use rgpui_component::group_box::GroupBox;
 use rgpui_component::list::ListItem;
 use rgpui_component::progress::Progress;
 use rgpui_component::radio::RadioGroup;
+use rgpui_component::scroll::ScrollableElement;
 use rgpui_component::switch::Switch;
 use rgpui_component::tag::Tag;
-use rgpui_component::{Disableable, StyledExt};
+use rgpui_component::{Disableable, Root, StyledExt, WindowExt};
 
 use crate::audio::{self, RecordingState};
 
@@ -97,6 +99,7 @@ impl RecorderApp {
         match audio::start_recording(self.all, selected, &base, self.format) {
             Ok(app) => {
                 self.active = Some(app);
+                cx.set_tray_icon(Some(include_bytes!("../../assets/tray_recording.png")));
                 self.message = SharedString::from(format!("正在录制 -> {base}.{ext}"));
             }
             Err(e) => {
@@ -111,6 +114,7 @@ impl RecorderApp {
             return;
         };
         self.message = SharedString::from("正在停止...");
+        cx.set_tray_icon(Some(include_bytes!("../../assets/tray_idle.png")));
         cx.notify();
 
         // 停流 + join 编码 worker,收尾即成品(WAV/Opus 均实时产出,无需转录)。
@@ -157,6 +161,18 @@ impl RecorderApp {
     pub fn on_open_folder(&self) {
         let _ = std::process::Command::new("explorer.exe").arg(&self.save_dir).spawn();
     }
+
+    /// 清空全部历史记录：只移除列表与持久化历史，不删除磁盘上的录音文件。
+    pub fn on_clear_history(&mut self, cx: &mut Context<Self>) {
+        let count = self.history.len();
+        if count == 0 {
+            return;
+        }
+        self.history.clear();
+        let _ = audio::save_history(&self.history);
+        self.message = SharedString::from(format!("已清空 {count} 条历史记录（文件未删除）"));
+        cx.notify();
+    }
 }
 
 impl Drop for RecorderApp {
@@ -170,7 +186,7 @@ impl Drop for RecorderApp {
 }
 
 impl Render for RecorderApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let recording = self.active.is_some();
         let (elapsed, peak) = if let Some(app) = &self.active {
             (app.elapsed_secs(), app.take_peak_percent())
@@ -180,6 +196,13 @@ impl Render for RecorderApp {
 
         let meter_color = if recording { rgb(0x22c55e) } else { rgb(0x4b5563) };
         let meter_value = ((peak as f32 / 100.0).powf(0.3) * 100.0).min(100.0) as u32;
+
+        // 历史列表高度：随条目增长，封顶后内部滚动。
+        let list_height = if self.history.is_empty() {
+            px(32.0)
+        } else {
+            px((self.history.len() as f32 * 64.0).clamp(48.0, 340.0))
+        };
 
         let start_btn = Button::new("start")
             .primary()
@@ -208,35 +231,33 @@ impl Render for RecorderApp {
             _ => 0,
         };
 
+        let dialog_layer = Root::render_dialog_layer(window, cx);
+
         div()
             .v_flex()
             .size_full()
-            .p_4()
-            .gap_3()
-            // ===== 标题栏 =====
+            .p_3()
+            .gap_2()
+            .overflow_y_scrollbar()
+            // ===== 状态条 =====
+            .children(dialog_layer)
             .child(
                 div()
                     .h_flex()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .v_flex()
-                            .gap_0p5()
-                            .child(div().text_2xl().font_weight(FontWeight::BOLD).child("record_rs"))
-                            .child(div().text_sm().text_color(rgb(0x9ca3af)).child("系统音频回环录音")),
-                    )
+                    .gap_2()
+                    .child(status_tag)
+                    .child(Tag::secondary().child(format!("已录制 {}", format_duration(elapsed as f64))))
+                    .child(Tag::secondary().child(format!("峰值 {peak}%")))
                     .child(
                         div()
                             .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(status_tag)
+                            .flex_grow(1.0)
                             .child(
-                                Button::new("open_folder")
-                                    .secondary()
-                                    .label("打开目录")
-                                    .on_click(cx.listener(|this, _, _w, _cx| this.on_open_folder())),
+                                Progress::new("meter")
+                                    .value(meter_value as f32)
+                                    .color(meter_color)
+                                    .bg(rgb(0x1f2937)),
                             ),
                     ),
             )
@@ -314,33 +335,13 @@ impl Render for RecorderApp {
                     .items_center()
                     .gap_2()
                     .child(start_btn)
-                    .child(stop_btn),
-            )
-            .child(
-                div()
-                    .h_flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(self.message.clone())),
-            )
-            // ===== 状态区 =====
-            .child(
-                div()
-                    .v_flex()
-                    .gap_1()
+                    .child(stop_btn)
                     .child(
                         div()
-                            .h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Tag::secondary().child(format!("已录制 {}", format_duration(elapsed as f64))))
-                            .child(Tag::secondary().child(format!("峰值 {peak}%"))),
-                    )
-                    .child(
-                        Progress::new("meter")
-                            .value(meter_value as f32)
-                            .color(meter_color)
-                            .bg(rgb(0x1f2937)),
+                            .flex_grow(1.0)
+                            .text_sm()
+                            .text_color(rgb(0x9ca3af))
+                            .child(self.message.clone()),
                     ),
             )
             // ===== 录音历史 =====
@@ -348,7 +349,6 @@ impl Render for RecorderApp {
                 div()
                     .id("results")
                     .v_flex()
-                    .size_full()
                     .gap_1()
                     .child(
                         div()
@@ -356,14 +356,57 @@ impl Render for RecorderApp {
                             .items_center()
                             .justify_between()
                             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("录音历史"))
-                            .child(div().text_sm().text_color(rgb(0x9ca3af)).child("点击记录可打开文件")),
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().text_color(rgb(0x9ca3af)).child("点击记录可打开文件"))
+                                    .child(
+                                        Button::new("open_folder")
+                                            .secondary()
+                                            .label("打开目录")
+                                            .on_click(cx.listener(|this, _, _w, _cx| this.on_open_folder())),
+                                    )
+                                    .child(
+                                        Button::new("clear_history")
+                                            .danger()
+                                            .label("清空历史")
+                                            .disabled(self.history.is_empty())
+                                            .on_click(cx.listener(|_this, _, window, cx| {
+                                                let entity = cx.entity();
+                                                window.open_alert_dialog(cx, move |alert, _, _cx| {
+                                                    let entity = entity.clone();
+                                                    alert
+                                                        .confirm()
+                                                        .title("清空录音历史")
+                                                        .description("确定要清空所有录音历史记录吗？\n只会把记录从列表中移除，不会删除磁盘上的音频文件。")
+                                                        .button_props(
+                                                            DialogButtonProps::default()
+                                                                .ok_text("清空")
+                                                                .ok_variant(ButtonVariant::Danger)
+                                                                .cancel_text("取消"),
+                                                        )
+                                                        .on_ok(move |_, _, cx| {
+                                                            entity.update(cx, |this, cx| this.on_clear_history(cx));
+                                                            true
+                                                        })
+                                                });
+                                            })),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
-                            .id("results_list")
-                            .v_flex()
-                            .gap_0p5()
-                            .overflow_scroll()
+                            .id("results_list_wrap")
+                            .overflow_hidden()
+                            .h(list_height)
+                            .child(
+                                div()
+                                    .id("results_list")
+                                    .v_flex()
+                                    .gap_0p5()
+                                    .overflow_y_scrollbar()
                             .children(
                                 self.history.iter().enumerate().map(|(idx, h)| {
                                     let fmt_tag = if h.format == "opus" {
@@ -413,9 +456,20 @@ impl Render for RecorderApp {
                                                 ),
                                         )
                                 }),
-                            ),
+                            )
+                            .when(self.history.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .p_1()
+                                        .text_sm()
+                                        .text_color(rgb(0x9ca3af))
+                                        .child("暂无录音记录"),
+                                )
+                            }),
+                        ),
                     ),
-            )
+                )
+        
     }
 }
 

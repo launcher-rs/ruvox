@@ -28,6 +28,9 @@ default = ["backend-opus-rs"]
 backend-opus2 = ["dep:opus2"]   # libopus C 实现(默认,推荐)
 backend-opus-rs = ["dep:opus-rs"] # 纯 Rust 实现(试验)
 
+[target.'cfg(target_os = "windows")'.build-dependencies]
+winresource = "0.1"
+
 #体积最小
 [profile.release]
 opt-level = "z"

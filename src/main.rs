@@ -45,7 +45,8 @@ fn main() {
         // 关闭窗口只是隐藏到托盘,不退出;仅托盘菜单「退出」才真正退出。
         cx.set_keep_alive_without_windows(true);
 
-        // 系统托盘:工具提示 + 右键菜单。
+        // 系统托盘:图标 + 工具提示 + 右键菜单。
+        cx.set_tray_icon(Some(include_bytes!("../assets/tray_idle.png")));
         cx.set_tray_tooltip("record_rs 录音工具");
         cx.set_tray_menu(vec![
             TrayMenuItem::Action {
