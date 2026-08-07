@@ -1,4 +1,6 @@
 // 系统音频回环录制 GUI（rgpui + rgpui-component）
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
 
 use std::sync::Arc;

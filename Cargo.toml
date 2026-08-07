@@ -15,3 +15,17 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 rgpui-component = "0.4.0"
 rgpui-component-assets = "0.4.0"
 rgpui-tokio = "0.4.0"
+
+#体积最小
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# 性能最高
+#[profile.release]
+#opt-level = 3
+#lto = true     # = ThinLTO + FullLTO
+#codegen-units = 1
