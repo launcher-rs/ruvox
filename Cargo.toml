@@ -5,8 +5,13 @@ edition = "2024"
 
 [dependencies]
 cpal = "0.18.1"
-symphonia = "0.6.0"
-tokio = { version = "1.53.1", features = ["full"] }
+rgpui = "0.4.0"
+rgpui-platform = "0.4.0"
 
-[target.'cfg(windows)'.dependencies]
+# 将 wav 转 opus（libopus 绑定，bundled 自带编译 libopus）
+opus2 = { version = "0.4.0", features = ["bundled"] }
+
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+rgpui-component = "0.4.0"
+rgpui-component-assets = "0.4.0"
+rgpui-tokio = "0.4.0"

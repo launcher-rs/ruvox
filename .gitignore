@@ -2,3 +2,5 @@
 .idea
 *.wav
 *.mp3
+*.opus
+/recordings
