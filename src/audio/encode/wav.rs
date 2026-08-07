@@ -33,11 +33,13 @@ impl WavWriter {
         self.channels
     }
 
+    #[allow(dead_code)] // 供调用方查询/展示,当前内置 WAV 路径未直接读取
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
 
     /// 已写入的采样数(单声道计)。
+    #[allow(dead_code)]
     pub fn data_len(&self) -> u32 {
         self.data_len
     }
@@ -116,19 +118,21 @@ impl Drop for WavWriter {
 /// WAV 编码器:`Encoder` trait 适配器。
 pub struct WavEncoder {
     inner: WavWriter,
+    path: String,
 }
 
 impl WavEncoder {
     pub fn create(path: &str, channels: u16, sample_rate: u32) -> Result<Self, String> {
         Ok(Self {
             inner: WavWriter::new(path, channels, sample_rate).map_err(|e| e.to_string())?,
+            path: path.to_string(),
         })
     }
 }
 
 impl Encoder for WavEncoder {
     fn path(&self) -> &str {
-        "wav"
+        &self.path
     }
 
     fn push(&mut self, samples: &[f32], channels: u16, _sample_rate: u32) -> Result<(), String> {

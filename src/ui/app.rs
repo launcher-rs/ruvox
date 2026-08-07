@@ -3,7 +3,7 @@
 //! 架构文档「双界面 UI」的 `ViewMode` 抽象:当前实现高级视图,傻瓜试图/
 //! 托盘后续补充。
 
-use std::sync::{mpsc, Arc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rgpui::prelude::*;
@@ -24,10 +24,10 @@ pub struct RecorderApp {
     save_dir: String,                      // 保存目录
     selected: usize,
     all: bool,
+    format: audio::OutputFormat,           // 输出格式
     active: Option<Arc<RecordingState>>,   // 进行中的录制
-    results: Vec<audio::RecordResult>,     // 已完成(含 async 转录完成)结果
+    results: Vec<audio::RecordResult>,     // 已完成结果
     message: SharedString,
-    transcode_rx: Option<mpsc::Receiver<Vec<audio::RecordResult>>>, // 转录完成通知
 }
 
 impl RecorderApp {
@@ -35,17 +35,10 @@ impl RecorderApp {
         let devices = audio::list_output_devices().unwrap_or_default();
         let save_dir = audio::recordings_dir().unwrap_or_else(|_| ".".into());
 
-        // 定时器:录制/转录期间每秒重绘约 10 次,并轮询转录接收端。
+        // 定时器:录制期间每秒重绘约 10 次,更新耗时/电平。
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let _ = this.update(cx, |app, cx| {
-                if let Some(rx) = app.transcode_rx.as_ref()
-                    && let Ok(done) = rx.try_recv() {
-                        app.results = done;
-                        app.message = SharedString::from("已停止");
-                        app.transcode_rx = None;
-                        cx.notify();
-                    }
                 if app.active.is_some() {
                     cx.notify();
                 }
@@ -58,10 +51,10 @@ impl RecorderApp {
             save_dir,
             selected: 0,
             all: false,
+            format: audio::OutputFormat::Wav,
             active: None,
             results: Vec::new(),
             message: SharedString::from(""),
-            transcode_rx: None,
         }
     }
 
@@ -75,12 +68,17 @@ impl RecorderApp {
         if self.active.is_some() {
             return;
         }
-        let base = format!("{}\\recording-{}.wav", self.save_dir, timestamp());
+        let base = format!("{}\\recording-{}", self.save_dir, timestamp());
         let selected = if self.all { None } else { Some(self.selected) };
-        match audio::start_recording(self.all, selected, &base) {
+        let ext = match self.format {
+            audio::OutputFormat::Wav => "wav",
+            audio::OutputFormat::Opus => "opus",
+            audio::OutputFormat::Flac => "flac",
+        };
+        match audio::start_recording(self.all, selected, &base, self.format) {
             Ok(app) => {
                 self.active = Some(app);
-                self.message = SharedString::from(format!("正在录制 -> {base}"));
+                self.message = SharedString::from(format!("正在录制 -> {base}.{ext}"));
             }
             Err(e) => {
                 self.message = SharedString::from(format!("启动失败: {e}"));
@@ -96,15 +94,11 @@ impl RecorderApp {
         self.message = SharedString::from("正在停止...");
         cx.notify();
 
-        // 同步收尾(快速,<100ms):停流 + finalize WAV,立即返回结果(opus 暂空)。
-        // UI 不卡顿,可立刻再次录制。
+        // 停流 + join 编码 worker,收尾即成品(WAV/Opus 均实时产出,无需转录)。
         let results = audio::stop_and_finalize(&app);
-        self.results = results.clone();
-        self.message = SharedString::from("正在转录...");
+        self.results = results;
+        self.message = SharedString::from("已停止");
         cx.notify();
-
-        // 异步转录:后台线程完成后,经接收端回来回填 opus 字段(由定时器轮询)。
-        self.transcode_rx = Some(audio::transcribe_async(results));
     }
 
     pub fn on_open_folder(&self) {
@@ -210,6 +204,19 @@ impl Render for RecorderApp {
                                 this.selected = 0;
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        Switch::new("opus_out")
+                            .label("Opus output (else WAV)")
+                            .checked(self.format == audio::OutputFormat::Opus)
+                            .on_click(cx.listener(|this, checked, _w, cx| {
+                                this.format = if *checked {
+                                    audio::OutputFormat::Opus
+                                } else {
+                                    audio::OutputFormat::Wav
+                                };
+                                cx.notify();
+                            })),
                     ),
             )
             .child(Separator::horizontal())
@@ -267,13 +274,15 @@ impl Render for RecorderApp {
                             .overflow_scroll()
                             .children(
                                 self.results.iter().enumerate().map(|(idx, r)| {
+                                    let files = [&r.opus, &r.wav]
+                                        .into_iter()
+                                        .filter(|p| !p.is_empty())
+                                        .map(|p| file_name(p))
+                                        .collect::<Vec<_>>()
+                                        .join(" · ");
                                     ListItem::new(("res", idx))
                                         .child(format!("{} ({:.1}s)", r.name, r.duration))
-                                        .child(div().text_color(rgb(0x9ca3af)).child(format!(
-                                            "{} · {}",
-                                            file_name(&r.opus),
-                                            file_name(&r.wav)
-                                        )))
+                                        .child(div().text_color(rgb(0x9ca3af)).child(files))
                                 }),
                             ),
                     ),

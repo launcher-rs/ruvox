@@ -8,17 +8,10 @@
 //!
 //! 音频进入编码器的统一形态是**交织 f32 采样 + 原生采样率**,
 //! 编码器内部自行处理重采样(opus)或直接写入(wav)。
-//!
-//! > 注:0.2.0 录制仍走同步 WAV 路径,`create_encoder`/`Encoder::push` 供文档
-//! > 「管线化(步骤 2)」/「实时编码(步骤 3)」使用,暂允许 dead_code。
-
-#![allow(dead_code)]
 
 pub mod codec;
 pub mod opus;
 pub mod wav;
-
-use std::path::Path;
 
 /// 输出格式编码器。实现须 `Send`(在编码 worker 线程中运行)。
 pub trait Encoder: Send {
@@ -49,12 +42,4 @@ pub fn create_encoder(
         }
         super::config::OutputFormat::Flac => Err("FLAC 编码器尚未实现".into()),
     }
-}
-
-/// 输出文件完整路径。
-pub fn resolve_output(save_dir: &str, base: &str, ext: &str) -> String {
-    Path::new(save_dir)
-        .join(format!("{}.{}", base, ext))
-        .to_string_lossy()
-        .into_owned()
 }

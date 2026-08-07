@@ -1,8 +1,8 @@
-//! 录制管线。
+//! 录制管线:实时流式编码(文档步骤 3)。
 //!
-//! 当前实现(0.2.0)为文档「方案 A」:录制仍实时写 WAV(崩溃安全),
-//! 停止后**异步**转录为 Opus,UI 无需等待。后续按文档再演进到实时流式编码
-//! (`Encoder::push` 管线化),因此这里预留了 [`encode`] 模块的抽象。
+//! 采集回调只做轻活:转 f32 + 更新峰值 + 塞有界通道;编码 worker 线程
+//! 消费采样块,经 [`Encoder::push`] 实时写文件。停止时 worker 冲刷残留并封口,
+//! 输出即为成品(WAV 或 Opus 均实时产出,不再需要「先 WAV 后转录」)。
 
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
@@ -10,33 +10,34 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use super::config::OutputFormat;
 use super::device::RecordResult;
 
-const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
+/// 回调到编码 worker 之间的有界队列深度(块)。
+const CHANNEL_CAP: usize = 64;
 
 // ---------------------------------------------------------------------------
-// WAV 写入会话(沿用现有 proven 逻辑)
+// 实时会话
 // ---------------------------------------------------------------------------
 
-/// 单个设备上的录音会话:包含音频流及其驱动的 WAV 写入器。
+/// 单个设备上的实时录制会话:音频流 + 编码 worker。
 pub struct Session {
-    #[allow(dead_code)] // 录音期间需保持流存活
-    pub stream: cpal::Stream,
-    pub name: String,
-    pub writer: Arc<Mutex<super::encode::wav::WavWriter>>,
-    pub channels: u16,
-    pub sample_rate: u32,
-    pub path: String,
+    stream: cpal::Stream,
+    name: String,
+    worker: Option<std::thread::JoinHandle<RecordResult>>,
 }
 
-/// 在单个设备上打开一个回环输入流,并写入 WAV。
+/// 在单个设备上打开一个回环输入流,把采样经有界通道喂给编码 worker。
 fn open_session(
     device: &cpal::Device,
     output: &str,
+    format: OutputFormat,
     peak: Arc<AtomicU32>,
+    stop: Arc<AtomicBool>,
 ) -> Result<Session, String> {
     use cpal::traits::{DeviceTrait, StreamTrait};
-    use super::encode::wav::WavWriter;
+    use super::capture::SampleBlock;
+    use super::encode::create_encoder;
 
     let name = device_name(device);
     let name_err = name.clone();
@@ -45,26 +46,78 @@ fn open_session(
     let channels = config.channels();
     let sample_format = config.sample_format();
     let stream_config: cpal::StreamConfig = config.config();
-    let writer = Arc::new(Mutex::new(
-        WavWriter::new(output, channels, sample_rate).map_err(|e| e.to_string())?,
-    ));
 
-    let w = writer.clone();
+    let encoder = create_encoder(format, output, channels, sample_rate)?;
+    let (tx, rx) = mpsc::sync_channel::<SampleBlock>(CHANNEL_CAP);
+
+    // 编码 worker:实时消费采样块并写文件;停止时冲刷残留并封口。
+    let (s_name, s_rate) = (name.clone(), sample_rate);
+    let worker = std::thread::spawn(move || {
+        let mut enc = encoder;
+        let mut frames: u64 = 0;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(1)) {
+                Ok(block) => {
+                    frames = frames
+                        .wrapping_add((block.samples.len() / block.channels as usize) as u64);
+                    if let Err(e) = enc.push(&block.samples, block.channels, block.sample_rate) {
+                        eprintln!("encode error ({s_name}): {e}");
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        // 停流后仍在通道里的残留块照单全收,再封口。
+        while let Ok(block) = rx.recv_timeout(Duration::from_millis(50)) {
+            frames = frames.wrapping_add((block.samples.len() / block.channels as usize) as u64);
+            if let Err(e) = enc.push(&block.samples, block.channels, block.sample_rate) {
+                eprintln!("encode error ({s_name}): {e}");
+            }
+        }
+        if let Err(e) = enc.finish() {
+            eprintln!("finish error ({s_name}): {e}");
+        }
+        let path = enc.path().to_string();
+        let mut result = RecordResult {
+            name: s_name,
+            wav: String::new(),
+            opus: String::new(),
+            duration: frames as f64 / s_rate as f64,
+        };
+        match format {
+            OutputFormat::Wav => result.wav = path,
+            OutputFormat::Opus => result.opus = path,
+            OutputFormat::Flac => {}
+        }
+        result
+    });
+
+    // 回调线程只做轻活:转 f32 + 峰值 + 塞通道(满则丢,不阻塞实时线程)。
     let p = peak.clone();
+    let err_name = name_err.clone();
     let stream = device
         .build_input_stream_raw(
             stream_config,
             sample_format,
             move |data: &cpal::Data, _: &cpal::InputCallbackInfo| {
-                let mut wav = match w.lock() {
-                    Ok(w) => w,
-                    Err(_) => return,
-                };
-                if let Err(e) = super::capture::write_any_format(&mut wav, data, sample_format, &p) {
-                    eprintln!("write error: {e}");
+                let mut buf: Vec<f32> = Vec::new();
+                if let Err(e) = super::capture::data_to_f32(&mut buf, data, sample_format, &p) {
+                    eprintln!("convert error ({name_err}): {e}");
+                    return;
                 }
+                let block = SampleBlock {
+                    samples: buf,
+                    channels,
+                    sample_rate,
+                };
+                let _ = tx.try_send(block); // 满则丢弃(丢帧),不阻塞实时线程
             },
-            move |err| eprintln!("stream error ({name_err}): {err}"),
+            move |err| eprintln!("stream error ({err_name}): {err}"),
             None,
         )
         .map_err(|e| e.to_string())?;
@@ -73,10 +126,7 @@ fn open_session(
     Ok(Session {
         stream,
         name,
-        writer,
-        channels,
-        sample_rate,
-        path: output.to_string(),
+        worker: Some(worker),
     })
 }
 
@@ -88,17 +138,12 @@ fn device_name(device: &cpal::Device) -> String {
         .unwrap_or_else(|_| "(unnamed)".into())
 }
 
-/// 根据默认文件名与设备下标生成合理的输出文件名(如 `xxx-0.wav`)。
-fn output_for(output: &str, index: usize) -> String {
-    let p = std::path::Path::new(output);
-    let stem = p
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("wav");
-    match p.parent() {
-        Some(dir) => format!("{}\\{}-{}.{}", dir.display(), stem, index, ext),
-        None => format!("{}-{}.{}", stem, index, ext),
+/// 根据默认文件名与设备下标生成输出文件名(`base-{index}.{ext}` 或 `base.{ext}`)。
+fn path_for(output_base: &str, index: usize, all: bool, ext: &str) -> String {
+    if all {
+        format!("{output_base}-{index}.{ext}")
+    } else {
+        format!("{output_base}.{ext}")
     }
 }
 
@@ -112,7 +157,6 @@ pub struct RecordingState {
     pub started: Instant,              // 开始时间
     stop: Arc<AtomicBool>,             // 停止标志
     sessions: Arc<Mutex<Option<Vec<Session>>>>, // 当前会话(停止后置为 None)
-    flush_thread: Mutex<Option<std::thread::JoinHandle<()>>>, // 定期刷盘线程
 }
 
 impl RecordingState {
@@ -127,11 +171,13 @@ impl RecordingState {
     }
 }
 
-/// 启动录制:可为单个选中设备或所有输出设备。
+/// 启动录制:可为单个选中设备或所有输出设备。`output_base` 为完整路径、
+/// 不含扩展名;扩展名按 `format` 自动追加。
 pub fn start_recording(
     all: bool,
     selected: Option<usize>,
     output_base: &str,
+    format: OutputFormat,
 ) -> Result<Arc<RecordingState>, String> {
     use cpal::traits::HostTrait;
 
@@ -150,14 +196,17 @@ pub fn start_recording(
     }
 
     let peak = Arc::new(AtomicU32::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
     let mut sessions = Vec::new();
     for (i, device) in devices.iter().enumerate() {
-        let path = if all { output_for(output_base, i) } else { output_base.to_string() };
-        match open_session(device, &path, peak.clone()) {
-            Ok(s) => {
-                register_writer(s.writer.clone());
-                sessions.push(s);
-            }
+        let ext = match format {
+            OutputFormat::Wav => "wav",
+            OutputFormat::Opus => "opus",
+            OutputFormat::Flac => "flac",
+        };
+        let path = path_for(output_base, i, all, ext);
+        match open_session(device, &path, format, peak.clone(), stop.clone()) {
+            Ok(s) => sessions.push(s),
             Err(e) => eprintln!("[{i}] {path}: skipped ({e})"),
         }
     }
@@ -165,146 +214,43 @@ pub fn start_recording(
         return Err("could not open any loopback stream".into());
     }
 
-    // 后台刷盘线程:每 1 秒把数据写入磁盘并修正文件头。
-    let stop = Arc::new(AtomicBool::new(false));
-    let sessions_shared = Arc::new(Mutex::new(Some(sessions)));
-    let (s1, s2) = (Arc::clone(&sessions_shared), Arc::clone(&stop));
-    let flush_thread = std::thread::spawn(move || {
-        let mut last = Instant::now();
-        while !s2.load(Ordering::Relaxed) {
-            if last.elapsed() >= FLUSH_INTERVAL {
-                let guard = match s1.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                if let Some(ss) = guard.as_ref() {
-                    flush_sessions(ss);
-                }
-                last = Instant::now();
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let guard = match s1.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if let Some(ss) = guard.as_ref() {
-            flush_sessions(ss);
-        }
-    });
-
     Ok(Arc::new(RecordingState {
         peak,
         started: Instant::now(),
         stop,
-        sessions: sessions_shared,
-        flush_thread: Mutex::new(Some(flush_thread)),
+        sessions: Arc::new(Mutex::new(Some(sessions))),
     }))
 }
 
-fn flush_sessions(sessions: &[Session]) {
-    for s in sessions {
-        if let Ok(mut w) = s.writer.lock() {
-            let _ = w.flush();
-        }
-    }
-}
-
-// --- 控制台控制处理器:Ctrl+C / 关闭窗口时刷新所有数据 ----------------------
-
-static GLOBAL_WRITERS: Mutex<Vec<Arc<Mutex<super::encode::wav::WavWriter>>>> = Mutex::new(Vec::new());
-
-/// 在进程被终止前把所有 WAV 刷到磁盘,避免丢数据。
-unsafe extern "system" fn ctrl_handler(ctrl_type: u32) -> windows_sys::core::BOOL {
-    if let Ok(writers) = GLOBAL_WRITERS.lock() {
-        for w in writers.iter() {
-            if let Ok(mut wav) = w.lock() {
-                let _ = wav.flush();
-            }
-        }
-    }
-    use windows_sys::Win32::System::Console::{
-        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
-    };
-    match ctrl_type {
-        CTRL_C_EVENT | CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT
-        | CTRL_SHUTDOWN_EVENT => 1,
-        _ => 0,
-    }
-}
-
-fn register_writer(writer: Arc<Mutex<super::encode::wav::WavWriter>>) {
-    use std::sync::Once;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
-        let _ = windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(ctrl_handler), 1);
-    });
-    if let Ok(mut writers) = GLOBAL_WRITERS.lock() {
-        writers.push(writer);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// 停止 + 异步转录(方案 A)
-// ---------------------------------------------------------------------------
-
-/// 停止录音(同步部分,快速):设置停止标志、join 刷盘线程、finalize WAV。
-/// 返回立即可用的结果(opus 字段为空)。转录由 [`transcribe_async`] 异步完成。
+/// 停止录音:置停止标志 → 停流(回调随之结束,通道断开)→ join 各 worker
+/// (worker 收完残留并封口)→ 返回结果。WAV / Opus 均为成品,无需再转录。
 pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
     app.stop.store(true, Ordering::Relaxed);
-    if let Ok(mut ft) = app.flush_thread.lock()
-        && let Some(t) = ft.take() {
-            let _ = t.join();
-        }
     let mut guard = match app.sessions.lock() {
         Ok(g) => g,
         Err(p) => p.into_inner(),
     };
     let sessions = guard.take().unwrap_or_default();
-    let results: Vec<RecordResult> = sessions
+    drop(guard);
+
+    sessions
         .into_iter()
-        .map(|s| {
-            let duration = {
-                let mut w = match s.writer.lock() {
-                    Ok(w) => w,
-                    Err(p) => p.into_inner(),
-                };
-                let _ = w.finalize();
-                w.data_len() as f64 / (s.sample_rate as f64 * s.channels as f64)
-            };
-            RecordResult {
-                name: s.name,
-                wav: s.path.clone(),
-                opus: String::new(), // 转录异步完成
-                duration,
+        .map(|mut s| {
+            drop(s.stream); // 停流,回调随之结束,tx 断开
+            match s.worker.take() {
+                Some(w) => w.join().unwrap_or_else(|_| RecordResult {
+                    name: s.name,
+                    wav: String::new(),
+                    opus: String::new(),
+                    duration: 0.0,
+                }),
+                None => RecordResult {
+                    name: s.name,
+                    wav: String::new(),
+                    opus: String::new(),
+                    duration: 0.0,
+                },
             }
         })
-        .collect();
-
-    // 释放 ctrl-handler 持有的全局引用。
-    if let Ok(mut writers) = GLOBAL_WRITERS.lock() {
-        writers.clear();
-    }
-    results
-}
-
-/// 把 WAV 转录为 Opus,原地更新 `results[i].opus`。
-pub fn transcribe(results: &mut [RecordResult]) {
-    for r in results.iter_mut() {
-        if let Ok(opus) = super::encode::opus::transcode_wav_to_opus(&r.wav) {
-            r.opus = opus;
-        }
-    }
-}
-
-/// 异步转录:在后台线程转录,完成后把结果放进返回的接收端。
-/// UI 侧轮询该接收端即可,无需阻塞。
-pub fn transcribe_async(results: Vec<RecordResult>) -> mpsc::Receiver<Vec<RecordResult>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut r = results;
-        transcribe(&mut r);
-        let _ = tx.send(r);
-    });
-    rx
+        .collect()
 }

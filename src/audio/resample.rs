@@ -1,13 +1,13 @@
 //! 重采样:一次性整段重采样 + 流式(相位连续)重采样。
 //!
-//! > `StreamingResampler` 供文档「实时编码(步骤 3)」使用,暂允许 dead_code。
-
-#![allow(dead_code)]
+//! `StreamingResampler` 供实时编码管线使用(块间相位连续);
+//! `resample_plane` 为整段重采样的一次性工具,暂保留。
 
 /// 音频目标采样率(Opus 专用)。
 pub const OPUS_SAMPLE_RATE: u32 = 48_000;
 
 /// 对单个声道做线性整段重采样。
+#[allow(dead_code)]
 pub fn resample_plane(src: &[f32], ratio: f64, out_len: usize) -> Vec<f32> {
     if src.len() == out_len {
         return src.to_vec();

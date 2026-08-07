@@ -39,33 +39,35 @@ pub trait CaptureSource: Send {
     ) -> Result<cpal::Stream, String>;
 }
 
-/// 把任意采样格式转为 i16,同时计算用于电平表的峰值幅度,写入 WAV 写入器。
-pub fn write_buffer<T>(
-    wav: &mut crate::audio::encode::wav::WavWriter,
+/// 把任意采样格式转为交织 f32,同时计算用于电平表的峰值幅度。
+fn collect_f32<T>(
+    out: &mut Vec<f32>,
     data: &cpal::Data,
     peak: &std::sync::atomic::AtomicU32,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     T: cpal::SizedSample,
-    i16: cpal::FromSample<T>,
+    f32: cpal::FromSample<T>,
 {
     let samples = data.as_slice::<T>().ok_or("unexpected sample format")?;
+    out.reserve(samples.len());
     let mut max: u32 = 0;
     for &s in samples {
-        let v = s.to_sample::<i16>();
-        let mag = u32::from(v.unsigned_abs());
+        let v = s.to_sample::<f32>();
+        let mag = (v.abs() * 100.0).min(100.0) as u32;
         if mag > max {
             max = mag;
         }
-        wav.push_i16(v)?;
+        out.push(v);
     }
-    peak.fetch_max(max / 327, std::sync::atomic::Ordering::Relaxed);
+    peak.fetch_max(max, std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 
-/// 按实际采样格式分派写入 WAV。
-pub fn write_any_format(
-    wav: &mut crate::audio::encode::wav::WavWriter,
+/// 按实际采样格式把一帧数据转为交织 f32 采样,并更新峰值原子量(0-100)。
+/// 供实时采集回调使用:只做轻活,不触碰编码器。
+pub fn data_to_f32(
+    out: &mut Vec<f32>,
     data: &cpal::Data,
     format: cpal::SampleFormat,
     peak: &std::sync::atomic::AtomicU32,
@@ -73,18 +75,18 @@ pub fn write_any_format(
     use cpal::{I24, U24};
     use cpal::SampleFormat as SF;
     let r = match format {
-        SF::I8 => write_buffer::<i8>(wav, data, peak),
-        SF::U8 => write_buffer::<u8>(wav, data, peak),
-        SF::I16 => write_buffer::<i16>(wav, data, peak),
-        SF::U16 => write_buffer::<u16>(wav, data, peak),
-        SF::I24 => write_buffer::<I24>(wav, data, peak),
-        SF::U24 => write_buffer::<U24>(wav, data, peak),
-        SF::I32 => write_buffer::<i32>(wav, data, peak),
-        SF::U32 => write_buffer::<u32>(wav, data, peak),
-        SF::I64 => write_buffer::<i64>(wav, data, peak),
-        SF::U64 => write_buffer::<u64>(wav, data, peak),
-        SF::F32 => write_buffer::<f32>(wav, data, peak),
-        SF::F64 => write_buffer::<f64>(wav, data, peak),
+        SF::I8 => collect_f32::<i8>(out, data, peak),
+        SF::U8 => collect_f32::<u8>(out, data, peak),
+        SF::I16 => collect_f32::<i16>(out, data, peak),
+        SF::U16 => collect_f32::<u16>(out, data, peak),
+        SF::I24 => collect_f32::<I24>(out, data, peak),
+        SF::U24 => collect_f32::<U24>(out, data, peak),
+        SF::I32 => collect_f32::<i32>(out, data, peak),
+        SF::U32 => collect_f32::<u32>(out, data, peak),
+        SF::I64 => collect_f32::<i64>(out, data, peak),
+        SF::U64 => collect_f32::<u64>(out, data, peak),
+        SF::F32 => collect_f32::<f32>(out, data, peak),
+        SF::F64 => collect_f32::<f64>(out, data, peak),
         other => Err(format!("unsupported sample format: {other}").into()),
     };
     r.map_err(|e| e.to_string())

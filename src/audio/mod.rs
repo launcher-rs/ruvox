@@ -6,7 +6,7 @@
 //! - `config`:录制配置
 //! - `capture`:可插拔采集源
 //! - `encode`:可插拔编码器(含 Opus 后端选择)
-//! - `pipeline`:录制管线 / 录制状态 / 停止与转录
+//! - `pipeline`:实时录制管线 / 录制状态
 //! - `resample`:重采样
 
 pub mod capture;
@@ -16,5 +16,6 @@ pub mod encode;
 pub mod pipeline;
 pub mod resample;
 
+pub use config::OutputFormat;
 pub use device::{DeviceInfo, RecordResult, list_output_devices, recordings_dir};
-pub use pipeline::{RecordingState, start_recording, stop_and_finalize, transcribe_async};
+pub use pipeline::{RecordingState, start_recording, stop_and_finalize};

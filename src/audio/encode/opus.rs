@@ -3,15 +3,16 @@
 //! 输入交织 f32 采样(任意采样率),内部重采样到 48 kHz,逐帧编码为 Ogg-Opus。
 //! 编码后端由 [`codec`] 的 Cargo feature 决定(opus2 / opus-rs)。
 //!
-//! 实时管线按块调用 [`Encoder::push`],块间重采样相位由调用方保证
-//! (用 `audio::resample::StreamingResampler`);单次转录则一次性喂完整段。
+//! 实时管线按块调用 [`Encoder::push`],编码器内部用
+//! `audio::resample::StreamingResampler` 保持块间重采样相位连续;
+//! 单次转录则一次性喂完整段亦可。
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
 use super::codec::{OpusEncoder as _, OpusEncoderImpl};
 use super::Encoder;
-use crate::audio::resample::{resample_plane, OPUS_SAMPLE_RATE};
+use crate::audio::resample::{StreamingResampler, OPUS_SAMPLE_RATE};
 
 const OPUS_FRAME: usize = 960;        // 48 kHz 下 20 ms 的采样数
 const OGG_PAGE_THRESHOLD: usize = 4096;
@@ -29,6 +30,10 @@ pub struct OggOpusEncoder {
     page_bytes: usize,
     /// 已编码的 48k 采样总数(每帧加 OPUS_FRAME)。
     fed: u64,
+    /// 尚未凑满一帧的残留采样(交织,48k)。
+    pending: Vec<f32>,
+    /// 流式重采样器(按块喂入时保持相位连续);`(源采样率, 重采样器)`。
+    resampler: Option<(u32, StreamingResampler)>,
     finished: bool,
 }
 
@@ -153,6 +158,8 @@ impl OggOpusEncoder {
             packets: Vec::new(),
             page_bytes: 0,
             fed: 0,
+            pending: Vec::new(),
+            resampler: None,
             finished: false,
         };
         this.write_headers()?;
@@ -170,26 +177,26 @@ impl OggOpusEncoder {
         Ok(())
     }
 
-    /// 把交织采样重采样到 48k(整段;实时管线请用 StreamingResampler 逐块)。
-    fn to_48k(&self, samples: &[f32], channels: u16, sample_rate: u32) -> Vec<f32> {
+    /// 把交织采样重采样到 48k。块间相位用 `StreamingResampler` 保持连续,
+    /// 故实时管线按块喂入也安全;若源采样率变化(罕见)则重建重采样器。
+    fn resample_to_48k(&mut self, samples: &[f32], sample_rate: u32) -> Vec<f32> {
         if sample_rate == OPUS_SAMPLE_RATE {
             return samples.to_vec();
         }
-        let nch = channels as usize;
-        let total = samples.len() / nch;
-        let ratio = f64::from(sample_rate) / f64::from(OPUS_SAMPLE_RATE);
-        let out_len = ((total as f64) / ratio).round() as usize;
-        let mut out = Vec::with_capacity(out_len * nch);
-        for c in 0..nch {
-            let plane: Vec<f32> = (0..total).map(|i| samples[i * nch + c]).collect();
-            let res = resample_plane(&plane, ratio, out_len);
-            for (i, &v) in res.iter().enumerate() {
-                if out.len() <= i * nch + c {
-                    out.resize(i * nch + c + 1, 0.0);
-                }
-                out[i * nch + c] = v;
-            }
+        let need_new = match &self.resampler {
+            Some((sr, _)) => *sr != sample_rate,
+            None => true,
+        };
+        if need_new {
+            self.resampler = Some((
+                sample_rate,
+                StreamingResampler::new(sample_rate, OPUS_SAMPLE_RATE, self.channels),
+            ));
         }
+        let (_, r) = self.resampler.as_mut().expect("resampler set above");
+        let mut out = vec![0f32; samples.len() + 128];
+        let n = r.process(samples, &mut out);
+        out.truncate(n);
         out
     }
 
@@ -241,16 +248,13 @@ impl Encoder for OggOpusEncoder {
             return Err("encoder already finished".into());
         }
         debug_assert_eq!(channels as usize, self.channels);
-        let interleaved = self.to_48k(samples, channels, sample_rate);
+        let interleaved = self.resample_to_48k(samples, sample_rate);
+        self.pending.extend_from_slice(&interleaved);
         let frame = OPUS_FRAME * self.channels;
-        let mut i = 0usize;
-        while i < interleaved.len() {
-            let block_end = (i + frame).min(interleaved.len());
-            let mut block = vec![0.0f32; frame];
-            block[..block_end - i].copy_from_slice(&interleaved[i..block_end]);
+        while self.pending.len() >= frame {
+            let block: Vec<f32> = self.pending.drain(..frame).collect();
             self.encode_frame(&block)?;
             self.flush_if_full()?;
-            i = block_end;
         }
         Ok(())
     }
@@ -260,11 +264,21 @@ impl Encoder for OggOpusEncoder {
             return Ok(());
         }
         self.finished = true;
+        let frame = OPUS_FRAME * self.channels;
+        if !self.pending.is_empty() {
+            let mut block = vec![0.0f32; frame];
+            let n = self.pending.len().min(frame);
+            block[..n].copy_from_slice(&self.pending[..n]);
+            self.pending.clear();
+            self.encode_frame(&block)?;
+            self.flush_if_full()?;
+        }
         self.write_page(0x04)
     }
 }
 
 /// 读取 16 位 PCM WAV 文件为交织采样数据。
+#[allow(dead_code)] // 供 transcode_wav_to_opus 使用(批量转码工具,暂未接入 UI)
 fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
     let buf = std::fs::read(path).map_err(|e| e.to_string())?;
     if buf.len() < 44 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
@@ -301,6 +315,7 @@ fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
 
 /// 把 16 位 PCM WAV 转成 Ogg-Opus 文件,eopus 伴随 `.opus` 同目录输出。
 /// 原 WAV 保持不变。返回 opus 路径。
+#[allow(dead_code)] // 批量转码工具,暂未接入 UI;由测试覆盖
 pub fn transcode_wav_to_opus(wav_path: &str) -> Result<String, String> {
     let (channels, sample_rate, samples) = read_wav_pcm(wav_path)?;
     let interleaved: Vec<f32> = samples.iter().map(|&s| f32::from(s) / 32768.0).collect();
@@ -317,7 +332,6 @@ pub fn transcode_wav_to_opus(wav_path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::encode::codec::{OpusEncoder as _, OpusEncoderImpl};
     use crate::audio::encode::wav::WavWriter;
 
     fn make_wav(path: &str, channels: u16, rate: u32, seconds: f64) {
@@ -395,9 +409,9 @@ mod tests {
 
     /// 用与当前编码后端匹配的解码器解码一个包,返回采样绝对值的峰值。
     fn decode_max(pkt: &[u8]) -> i16 {
-        let mut out = vec![0i16; OPUS_FRAME * 2];
         #[cfg(feature = "backend-opus2")]
         {
+            let mut out = vec![0i16; OPUS_FRAME * 2];
             let mut dec = opus2::Decoder::new(OPUS_SAMPLE_RATE, opus2::Channels::Stereo).unwrap();
             let got = dec.decode(pkt, &mut out, false).unwrap();
             out[..got * 2].iter().fold(0i16, |m, &v| m.max(v.abs()))
