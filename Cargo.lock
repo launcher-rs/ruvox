@@ -5563,6 +5563,8 @@ dependencies = [
  "rgpui-component-assets",
  "rgpui-platform",
  "rgpui-tokio",
+ "serde",
+ "serde_json",
  "windows-sys 0.61.2",
 ]
 

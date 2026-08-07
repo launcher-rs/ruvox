@@ -7,6 +7,8 @@ edition = "2024"
 cpal = "0.18.1"
 rgpui = "0.4.0"
 rgpui-platform = "0.4.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 # 将 wav 转 opus(libopus 绑定,bundled 自带编译 libopus)
 # 编码器后端:默认 opus2,也可切换到 opus-rs(纯 Rust)。
@@ -22,7 +24,7 @@ rgpui-tokio = "0.4.0"
 
 # 编码器后端选择:二选一
 [features]
-default = ["backend-opus2"]
+default = ["backend-opus-rs"]
 backend-opus2 = ["dep:opus2"]   # libopus C 实现(默认,推荐)
 backend-opus-rs = ["dep:opus-rs"] # 纯 Rust 实现(试验)
 

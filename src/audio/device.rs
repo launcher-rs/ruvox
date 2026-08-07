@@ -19,6 +19,17 @@ pub struct RecordResult {
     pub duration: f64,
 }
 
+/// 一条录制历史记录,持久化到配置文件(`recordings/history.json`)。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct HistoryEntry {
+    pub device: String,   // 设备名
+    pub path: String,     // 文件完整路径
+    pub format: String,   // "opus" / "wav"
+    pub duration: f64,    // 时长(秒)
+    pub size_bytes: u64,  // 文件大小
+    pub recorded_at: u64, // 录制完成时间(Unix 秒)
+}
+
 /// 可用设备信息。
 pub struct DeviceInfo {
     pub name: String,

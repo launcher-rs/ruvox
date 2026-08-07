@@ -19,9 +19,9 @@ pub enum CaptureMode {
 }
 
 /// 输出格式
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum OutputFormat {
-    /// 16-bit PCM WAV(现状默认)
+    /// 16-bit PCM WAV
     Wav,
     /// 有损压缩,极小体积
     Opus,
@@ -52,4 +52,44 @@ impl RecorderConfig {
             save_dir: String::new(),
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// 用户设置持久化(settings.json,存于保存目录)
+// ---------------------------------------------------------------------------
+
+/// 可记忆的用户设置:界面选择结果,下次启动恢复。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Settings {
+    pub format: OutputFormat,
+    pub selected: usize,
+    pub all: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            format: OutputFormat::Opus,
+            selected: 0,
+            all: false,
+        }
+    }
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+
+/// 读取设置;文件不存在或解析失败时返回默认值。
+pub fn load_settings(save_dir: &str) -> Settings {
+    let path = std::path::Path::new(save_dir).join(SETTINGS_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// 保存设置。
+pub fn save_settings(save_dir: &str, settings: &Settings) -> Result<(), String> {
+    let path = std::path::Path::new(save_dir).join(SETTINGS_FILE);
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| e.to_string())
 }

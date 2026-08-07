@@ -8,14 +8,17 @@
 //! - `encode`:可插拔编码器(含 Opus 后端选择)
 //! - `pipeline`:实时录制管线 / 录制状态
 //! - `resample`:重采样
+//! - `history`:录制历史持久化
 
 pub mod capture;
 pub mod config;
 pub mod device;
 pub mod encode;
+pub mod history;
 pub mod pipeline;
 pub mod resample;
 
-pub use config::OutputFormat;
-pub use device::{DeviceInfo, RecordResult, list_output_devices, recordings_dir};
+pub use config::{OutputFormat, Settings, load_settings, save_settings};
+pub use device::{DeviceInfo, HistoryEntry, RecordResult, list_output_devices, recordings_dir};
+pub use history::{load_history, save_history};
 pub use pipeline::{RecordingState, start_recording, stop_and_finalize};
