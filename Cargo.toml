@@ -1,6 +1,6 @@
 [package]
 name = "record_rs"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 
 [dependencies]
@@ -8,13 +8,23 @@ cpal = "0.18.1"
 rgpui = "0.4.0"
 rgpui-platform = "0.4.0"
 
-# 将 wav 转 opus（libopus 绑定，bundled 自带编译 libopus）
-opus2 = { version = "0.4.0", features = ["bundled"] }
+# 将 wav 转 opus(libopus 绑定,bundled 自带编译 libopus)
+# 编码器后端:默认 opus2,也可切换到 opus-rs(纯 Rust)。
+#   启用: opus2    (默认) - libopus C 实现,音质好,含 preskip
+#   启用: opus-rs          - 纯 Rust 实现,速度快、体积小,但无 preskip
+opus2 = { version = "0.4.0", features = ["bundled"], optional = true }
+opus-rs = { version = "0.1.26", optional = true }
 
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 rgpui-component = "0.4.0"
 rgpui-component-assets = "0.4.0"
 rgpui-tokio = "0.4.0"
+
+# 编码器后端选择:二选一
+[features]
+default = ["backend-opus2"]
+backend-opus2 = ["dep:opus2"]   # libopus C 实现(默认,推荐)
+backend-opus-rs = ["dep:opus-rs"] # 纯 Rust 实现(试验)
 
 #体积最小
 [profile.release]

@@ -1,0 +1,20 @@
+//! 音频采集与编码对外 API。
+//!
+//! 按架构文档拆分为若干子模块,此处只做转发,保持对外接口稳定:
+//!
+//! - `device`:设备枚举
+//! - `config`:录制配置
+//! - `capture`:可插拔采集源
+//! - `encode`:可插拔编码器(含 Opus 后端选择)
+//! - `pipeline`:录制管线 / 录制状态 / 停止与转录
+//! - `resample`:重采样
+
+pub mod capture;
+pub mod config;
+pub mod device;
+pub mod encode;
+pub mod pipeline;
+pub mod resample;
+
+pub use device::{DeviceInfo, RecordResult, list_output_devices, recordings_dir};
+pub use pipeline::{RecordingState, start_recording, stop_and_finalize, transcribe_async};
