@@ -2,7 +2,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod single_instance;
 mod ui;
+
+use std::time::Duration;
 
 use rgpui::{
     App, Bounds, TitlebarOptions, TrayIconEvent, TrayMenuItem, WindowBounds, WindowOptions, size, px,
@@ -14,11 +17,30 @@ use rgpui_platform::application;
 use rgpui_component_assets::Assets;
 
 fn main() {
+    // 防止多开:已有实例运行时不重复启动,而是唤起它的窗口后退出。
+    if !single_instance::acquire() {
+        single_instance::request_show_window();
+        return;
+    }
+
     let app = application().with_assets(Assets);
     app.run(|cx: &mut App| {
         // 必须先初始化组件库,再使用任何 rgpui-component 功能。
         rgpui_component::init(cx);
         rgpui_tokio::init(cx);
+
+        // 轮询「唤起窗口」信号:被二次启动的实例触发,把主界面唤回前台。
+        cx.spawn(async move |cx| {
+            let mut timer = cx.background_executor().timer(Duration::from_millis(300));
+            loop {
+                timer.await;
+                if single_instance::take_show_request() {
+                    cx.update(show_window);
+                }
+                timer = cx.background_executor().timer(Duration::from_millis(300));
+            }
+        })
+        .detach();
 
         // 关闭窗口只是隐藏到托盘,不退出;仅托盘菜单「退出」才真正退出。
         cx.set_keep_alive_without_windows(true);
