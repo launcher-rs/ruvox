@@ -8,13 +8,10 @@ mod ui;
 use std::time::Duration;
 
 use rgpui::{
-    App, Bounds, TitlebarOptions, TrayIconEvent, TrayMenuItem, WindowBounds, WindowOptions, size, px,
-    prelude::*,
+    ActiveTheme, App, Bounds, TitlebarOptions, TrayIconEvent, TrayMenuItem, WindowBounds,
+    WindowOptions, size, px, prelude::*,
 };
-use rgpui_component::ActiveTheme;
 use rgpui_platform::application;
-
-use rgpui_component_assets::Assets;
 
 fn main() {
     // 防止多开:已有实例运行时不重复启动,而是唤起它的窗口后退出。
@@ -23,11 +20,10 @@ fn main() {
         return;
     }
 
-    let app = application().with_assets(Assets);
+    let app = application();
     app.run(|cx: &mut App| {
-        // 必须先初始化组件库,再使用任何 rgpui-component 功能。
-        rgpui_component::init(cx);
-        rgpui_tokio::init(cx);
+        // 初始化 rgpui 内置组件库(含主题/菜单/输入/列表/表格/扩展组件)。
+        rgpui::init_all(cx);
 
         // 轮询「唤起窗口」信号:被二次启动的实例触发,把主界面唤回前台。
         cx.spawn(async move |cx| {
@@ -93,7 +89,7 @@ fn main() {
 
                 let view = cx.new(ui::RecorderApp::new);
                 cx.new(|cx| {
-                    rgpui_component::Root::new(view, window, cx).bg(cx.theme().background)
+                    rgpui::Root::new(view, cx).bg(cx.theme().background)
                 })
             },
         )

@@ -7,17 +7,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rgpui::prelude::*;
-use rgpui::{Context, FontWeight, SharedString, Window, div, px, rgb};
-use rgpui_component::button::{Button, ButtonVariant, ButtonVariants};
-use rgpui_component::dialog::DialogButtonProps;
-use rgpui_component::group_box::GroupBox;
-use rgpui_component::list::ListItem;
-use rgpui_component::progress::Progress;
-use rgpui_component::radio::RadioGroup;
-use rgpui_component::scroll::ScrollableElement;
-use rgpui_component::switch::Switch;
-use rgpui_component::tag::Tag;
-use rgpui_component::{Disableable, Root, StyledExt, WindowExt};
+use rgpui::{
+    Button, ButtonVariant, ButtonVariants, Card, Context, DialogButtonProps, Disableable,
+    FontWeight, ScrollableElement, SharedString, StyledExt, Switch, Tag, Window, WindowExt,
+    div, list::ListItem, px, relative, rgb,
+};
+use rgpui::{RadioGroup, Root};
 
 use crate::audio::{self, RecordingState};
 
@@ -254,17 +249,26 @@ impl Render for RecorderApp {
                             .h_flex()
                             .flex_grow(1.0)
                             .child(
-                                Progress::new("meter")
-                                    .value(meter_value as f32)
-                                    .color(meter_color)
-                                    .bg(rgb(0x1f2937)),
+                                // 电平条:外层轨道 + 内层按峰值宽度填充(替代旧 Progress 组件)。
+                                div()
+                                    .w_full()
+                                    .h(px(8.0))
+                                    .rounded_full()
+                                    .bg(rgb(0x1f2937))
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .rounded_full()
+                                            .bg(meter_color)
+                                            .w(relative(meter_value as f32 / 100.0)),
+                                    ),
                             ),
                     ),
             )
             // ===== 录音来源 =====
             .child(
-                GroupBox::new()
-                    .title(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("录音来源"))
+                Card::new()
+                    .title("录音来源")
                     .child(
                         div()
                             .v_flex()
@@ -280,15 +284,15 @@ impl Render for RecorderApp {
                                 RadioGroup::vertical("dev_radio")
                                     .selected_index(if self.all { None } else { Some(self.selected) })
                                     .disabled(self.all)
-                                    .on_click(cx.listener(|this, &i, _w, cx| this.on_select(i, cx)))
+                                    .on_change(cx.listener_value(|this, i: usize, _, cx| this.on_select(i, cx)))
                                     .children(self.devices.iter().map(|d| d.name.clone())),
                             )
                             .child(
                                 Switch::new("all")
                                     .label("录制所有设备")
                                     .checked(self.all)
-                                    .on_click(cx.listener(|this, checked, _w, cx| {
-                                        this.all = *checked;
+                                    .on_change(cx.listener_value(|this, checked: bool, _, cx| {
+                                        this.all = checked;
                                         this.selected = 0;
                                         this.persist_settings();
                                         cx.notify();
@@ -298,8 +302,8 @@ impl Render for RecorderApp {
             )
             // ===== 输出设置 =====
             .child(
-                GroupBox::new()
-                    .title(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("输出设置"))
+                Card::new()
+                    .title("输出设置")
                     .child(
                         div()
                             .v_flex()
@@ -308,7 +312,7 @@ impl Render for RecorderApp {
                             .child(
                                 RadioGroup::horizontal("fmt_group")
                                     .selected_index(Some(fmt_selected))
-                                    .on_click(cx.listener(|this, &i, _w, cx| {
+                                    .on_change(cx.listener_value(|this, i: usize, _, cx| {
                                         this.format = if i == 1 {
                                             audio::OutputFormat::Opus
                                         } else {
