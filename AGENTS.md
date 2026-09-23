@@ -39,7 +39,7 @@ cargo test             # 运行测试（如有）
 ## 3. 代码风格
 
 - 使用 `cargo fmt` 默认风格，4 空格缩进。
-- 文件 / 模块按功能划分：`main.rs`（入口、托盘、单实例接线）/ `single_instance.rs`（命名互斥锁防多开 + 唤起）/ `ui/app.rs`（主界面状态机与渲染）/ `ui/tray.rs`（托盘扩展）/ `audio/device.rs`（设备枚举、录音/配置目录）/ `audio/pipeline.rs`（录制流程编排）/ `audio/capture/`（回环捕获）/ `audio/encode/`（WAV 写入与 Opus 转换）/ `audio/resample.rs`（重采样）/ `audio/history.rs`（历史持久化）/ `audio/config.rs`（格式与设置持久化）。新增模块同步更新此行。
+- 文件 / 模块按功能划分：`main.rs`（入口、托盘、单实例接线）/ `single_instance.rs`（命名互斥锁防多开 + 唤起）/ `ui/app.rs`（主界面状态机与渲染）/ `ui/tray.rs`（托盘扩展）/ `audio/device.rs`（设备枚举、录音/配置目录）/ `audio/pipeline.rs`（录制流程编排）/ `audio/mix.rs`（多设备分轨混音）/ `audio/capture/`（回环捕获）/ `audio/encode/`（WAV 写入与 Opus 转换）/ `audio/resample.rs`（重采样）/ `audio/history.rs`（历史持久化）/ `audio/config.rs`（格式与设置持久化）。新增模块同步更新此行。
 - 公开 API 必须有文档注释，内部复杂逻辑必须有行内注释。
 - 错误处理优先返回 `Result<_, String>` 或自定义错误，禁止在库逻辑中直接 `unwrap()` / `expect()`（示例与测试代码除外）。
 - UI 文案默认中文，措辞与 `README.md` 操作说明保持一致。

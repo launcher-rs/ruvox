@@ -72,7 +72,7 @@ fn main() {
             _ => {}
         });
 
-        let bounds = Bounds::centered(None, size(px(560.0), px(660.0)), cx);
+        let bounds = Bounds::centered(None, size(px(640.0), px(660.0)), cx);
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {

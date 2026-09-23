@@ -5,13 +5,14 @@
 //! 输出即为成品(WAV 或 Opus 均实时产出,不再需要「先 WAV 后转录」)。
 
 use std::sync::{
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU32, Ordering},
-    mpsc, Arc, Mutex,
+    mpsc,
 };
 use std::time::{Duration, Instant};
 
 use super::config::OutputFormat;
-use super::device::RecordResult;
+use super::device::{DeviceKind, RecordResult};
 
 /// 回调到编码 worker 之间的有界队列深度(块)。
 const CHANNEL_CAP: usize = 64;
@@ -27,25 +28,47 @@ pub struct Session {
     worker: Option<std::thread::JoinHandle<RecordResult>>,
 }
 
-/// 在单个设备上打开一个回环输入流,把采样经有界通道喂给编码 worker。
+/// 在单个设备上打开一个输入流,把采样经有界通道喂给编码 worker。
+///
+/// 输出设备以输入流形式打开即为回环捕获(cpal WASAPI 后端透明支持);
+/// 输入设备(麦克风)则为直接采集。两类设备必须用各自方向的默认配置,
+/// 用错会直接失败(如对麦克风取 `default_output_config` 会报不支持输出)。
 fn open_session(
     device: &cpal::Device,
+    kind: DeviceKind,
+    display_name: &str,
     output: &str,
     format: OutputFormat,
     peak: Arc<AtomicU32>,
     stop: Arc<AtomicBool>,
 ) -> Result<Session, String> {
-    use cpal::traits::{DeviceTrait, StreamTrait};
     use super::capture::SampleBlock;
     use super::encode::create_encoder;
+    use cpal::traits::{DeviceTrait, StreamTrait};
 
-    let name = device_name(device);
+    let name = display_name.to_string();
     let name_err = name.clone();
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
-    let sample_rate = config.sample_rate();
-    let channels = config.channels();
-    let sample_format = config.sample_format();
-    let stream_config: cpal::StreamConfig = config.config();
+    // 按设备方向取默认配置:输出用输出配置(回环),输入用输入配置(直采)。
+    let (sample_rate, channels, sample_format, stream_config) = match kind {
+        DeviceKind::Output => {
+            let config = device.default_output_config().map_err(|e| e.to_string())?;
+            (
+                config.sample_rate(),
+                config.channels(),
+                config.sample_format(),
+                config.config(),
+            )
+        }
+        DeviceKind::Input => {
+            let config = device.default_input_config().map_err(|e| e.to_string())?;
+            (
+                config.sample_rate(),
+                config.channels(),
+                config.sample_format(),
+                config.config(),
+            )
+        }
+    };
 
     let encoder = create_encoder(format, output, channels, sample_rate)?;
     let (tx, rx) = mpsc::sync_channel::<SampleBlock>(CHANNEL_CAP);
@@ -58,8 +81,8 @@ fn open_session(
         loop {
             match rx.recv_timeout(Duration::from_millis(1)) {
                 Ok(block) => {
-                    frames = frames
-                        .wrapping_add((block.samples.len() / block.channels as usize) as u64);
+                    frames =
+                        frames.wrapping_add((block.samples.len() / block.channels as usize) as u64);
                     if let Err(e) = enc.push(&block.samples, block.channels, block.sample_rate) {
                         eprintln!("encode error ({s_name}): {e}");
                     }
@@ -138,13 +161,23 @@ fn device_name(device: &cpal::Device) -> String {
         .unwrap_or_else(|_| "(unnamed)".into())
 }
 
-/// 根据默认文件名与设备下标生成输出文件名(`base-{index}.{ext}` 或 `base.{ext}`)。
-fn path_for(output_base: &str, index: usize, all: bool, ext: &str) -> String {
-    if all {
-        format!("{output_base}-{index}.{ext}")
-    } else {
-        format!("{output_base}.{ext}")
-    }
+/// 根据会话目录、设备序号与展示名生成输出文件完整路径。
+///
+/// 形如 `{session}/00-output-Realtek(R)-Audio.wav`:序号保证排序与重名安全,
+/// 类型与设备片段均为纯 ASCII(中文只出现在界面与历史里,文件名里没有),
+/// 同一会话的分轨天然归档在一起。
+fn path_for_session(
+    session_dir: &str,
+    index: usize,
+    kind: DeviceKind,
+    display_name: &str,
+    ext: &str,
+) -> String {
+    let token = super::device::ascii_token(display_name);
+    format!(
+        "{session_dir}\\{index:02}-{}-{token}.{ext}",
+        kind.file_tag()
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -153,9 +186,9 @@ fn path_for(output_base: &str, index: usize, all: bool, ext: &str) -> String {
 
 /// 正在进行的录制的共享句柄,可安全跨线程使用。
 pub struct RecordingState {
-    pub peak: Arc<AtomicU32>,          // 实时电平峰值(0-100)
-    pub started: Instant,              // 开始时间
-    stop: Arc<AtomicBool>,             // 停止标志
+    pub peak: Arc<AtomicU32>,                   // 实时电平峰值(0-100)
+    pub started: Instant,                       // 开始时间
+    stop: Arc<AtomicBool>,                      // 停止标志
     sessions: Arc<Mutex<Option<Vec<Session>>>>, // 当前会话(停止后置为 None)
 }
 
@@ -171,47 +204,86 @@ impl RecordingState {
     }
 }
 
-/// 启动录制:可为单个选中设备或所有输出设备。`output_base` 为完整路径、
-/// 不含扩展名;扩展名按 `format` 自动追加。
+/// 启动录制:可为单个选中设备或所有设备(输出回环 + 输入直采)。
+/// `session_dir` 为本次录制的会话目录(调用方按时间戳命名,形如
+/// `recordings/recording-20260924-120101/`);各设备分轨与混音成品都落在里面,
+/// 扩展名按 `format` 自动追加。
+///
+/// `selected` 为 [`super::device::list_devices`] 统一列表(输出在前、输入在后)
+/// 中的下标,与界面单选顺序一致;`all` 为 true 时忽略 `selected`,录制全部设备。
 pub fn start_recording(
     all: bool,
     selected: Option<usize>,
-    output_base: &str,
+    session_dir: &str,
     format: OutputFormat,
 ) -> Result<Arc<RecordingState>, String> {
     use cpal::traits::HostTrait;
 
+    // 会话目录先建好,后面编码器直接落文件;建不出就趁早报错,不开流。
+    std::fs::create_dir_all(session_dir).map_err(|e| format!("无法创建会话目录: {e}"))?;
+
+    // 统一设备列表(输出在前、输入在后),附带 cpal 句柄与展示名。
+    // 输出/输入需分别经 output_devices()/input_devices() 枚举,两份句柄不可混用。
     let host = cpal::default_host();
-    let devices: Vec<cpal::Device> = if all {
-        host.output_devices().map_err(|e| e.to_string())?.collect()
+    let mut targets: Vec<(cpal::Device, DeviceKind, String)> = Vec::new();
+    for device in host.output_devices().map_err(|e| e.to_string())? {
+        let name = DeviceKind::Output.with_name(&device_name(&device));
+        targets.push((device, DeviceKind::Output, name));
+    }
+    for device in host.input_devices().map_err(|e| e.to_string())? {
+        let name = DeviceKind::Input.with_name(&device_name(&device));
+        targets.push((device, DeviceKind::Input, name));
+    }
+    if targets.is_empty() {
+        return Err("无可用音频设备".into());
+    }
+    // 非全录时按统一列表下标取单个设备;下标越界说明设备插拔导致列表变化。
+    let picked: Vec<(cpal::Device, DeviceKind, String)> = if all {
+        targets
     } else {
-        let list: Vec<cpal::Device> = host.output_devices().map_err(|e| e.to_string())?.collect();
         match selected {
-            Some(sel) => list.into_iter().nth(sel).into_iter().collect(),
-            None => host.default_output_device().into_iter().collect(),
+            Some(sel) => targets.into_iter().nth(sel).into_iter().collect(),
+            // 未指定下标时沿用旧行为:录制默认输出设备(系统声音)。
+            None => host
+                .default_output_device()
+                .map(|d| {
+                    let name = DeviceKind::Output.with_name(&device_name(&d));
+                    (d, DeviceKind::Output, name)
+                })
+                .into_iter()
+                .collect(),
         }
     };
-    if devices.is_empty() {
-        return Err("no output device available".into());
+    if picked.is_empty() {
+        return Err("所选设备不可用(可能已被拔出),请重新选择".into());
     }
 
     let peak = Arc::new(AtomicU32::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let mut sessions = Vec::new();
-    for (i, device) in devices.iter().enumerate() {
+    for (i, (device, kind, name)) in picked.iter().enumerate() {
         let ext = match format {
             OutputFormat::Wav => "wav",
             OutputFormat::Opus => "opus",
             OutputFormat::Flac => "flac",
         };
-        let path = path_for(output_base, i, all, ext);
-        match open_session(device, &path, format, peak.clone(), stop.clone()) {
+        let path = path_for_session(session_dir, i, *kind, name, ext);
+        // 单个设备打不开只跳过该设备(常见于被独占的麦克风),不阻断其它设备。
+        match open_session(
+            device,
+            *kind,
+            name,
+            &path,
+            format,
+            peak.clone(),
+            stop.clone(),
+        ) {
             Ok(s) => sessions.push(s),
-            Err(e) => eprintln!("[{i}] {path}: skipped ({e})"),
+            Err(e) => eprintln!("[{i}] {path} ({name}): skipped ({e})"),
         }
     }
     if sessions.is_empty() {
-        return Err("could not open any loopback stream".into());
+        return Err("无法打开任何音频流(输出回环/输入均失败)".into());
     }
 
     Ok(Arc::new(RecordingState {

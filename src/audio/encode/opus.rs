@@ -278,8 +278,8 @@ impl Encoder for OggOpusEncoder {
 }
 
 /// 读取 16 位 PCM WAV 文件为交织采样数据。
-#[allow(dead_code)] // 供 transcode_wav_to_opus 使用(批量转码工具,暂未接入 UI)
-fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
+#[allow(dead_code)] // 供 transcode_wav_to_opus / 混音使用(批量转码工具,暂未接入 UI)
+pub(crate) fn read_wav_pcm(path: &str) -> Result<(u16, u32, Vec<i16>), String> {
     let buf = std::fs::read(path).map_err(|e| e.to_string())?;
     if buf.len() < 44 || &buf[0..4] != b"RIFF" || &buf[8..12] != b"WAVE" {
         return Err("not a RIFF/WAVE file".into());
@@ -347,6 +347,32 @@ mod tests {
             }
         }
         w.finalize().unwrap();
+    }
+
+    /// 无声设备(如全设备录制时电脑本身没声音)一个采样都推不进来,
+    /// finalize 也必须落出合法 WAV(仅 44 字节头),而不是 0 字节损坏文件。
+    #[test]
+    fn empty_recording_still_valid_wav() {
+        let dir = std::env::temp_dir().join("ruvox_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("empty.wav");
+        let ps = wav.to_str().unwrap();
+        let mut w = WavWriter::new(ps, 2, 48000).unwrap();
+        w.finalize().unwrap();
+        drop(w);
+
+        let data = std::fs::read(ps).unwrap();
+        assert!(
+            data.len() >= 44,
+            "header must exist, got {} bytes",
+            data.len()
+        );
+        assert_eq!(&data[0..4], b"RIFF");
+        assert_eq!(&data[8..12], b"WAVE");
+        // 头能被自家解析器正常读回(0 采样,不报错)。
+        let (ch, rate, pcm) = read_wav_pcm(ps).unwrap();
+        assert_eq!((ch, rate), (2, 48000));
+        assert!(pcm.is_empty());
     }
 
     #[test]

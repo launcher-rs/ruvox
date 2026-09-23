@@ -80,6 +80,9 @@ impl WavWriter {
     }
 
     pub fn finalize(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        // 静音/空录制时可能一个采样都没推过,此时也先补写文件头,
+        // 保证落盘的永远是合法 WAV(仅 44 字节头),而非 0 字节损坏文件。
+        self.ensure_header()?;
         self.flush()?;
         self.file.flush()?;
         Ok(())

@@ -64,6 +64,14 @@ pub struct Settings {
     pub format: OutputFormat,
     pub selected: usize,
     pub all: bool,
+    /// 多设备录制后是否自动合成混音轨(老版本配置文件缺该字段时默认开)。
+    #[serde(default = "default_mix")]
+    pub mix: bool,
+}
+
+/// 新字段的缺省值(开):老用户升级不断行为。
+fn default_mix() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -72,6 +80,7 @@ impl Default for Settings {
             format: OutputFormat::Opus,
             selected: 0,
             all: false,
+            mix: true,
         }
     }
 }
