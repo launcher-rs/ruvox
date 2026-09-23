@@ -1,4 +1,4 @@
-//! 录制历史持久化:写入/读取 `%APPDATA%\record_rs\history.json`。
+//! 录制历史持久化:写入/读取 `%APPDATA%\ruvox\history.json`。
 //!
 //! 每条记录含文件名、路径、格式、时长、大小、日期等,供 UI 列表展示
 //! 与点击打开对应文件。

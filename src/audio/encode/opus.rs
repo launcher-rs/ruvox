@@ -130,7 +130,7 @@ fn opus_head(channels: u8, preskip: u16) -> Vec<u8> {
 }
 
 fn opus_tags() -> Vec<u8> {
-    let vendor = b"record_rs";
+    let vendor = b"ruvox";
     let mut t = Vec::with_capacity(8 + 4 + vendor.len() + 4);
     t.extend_from_slice(b"OpusTags");
     t.extend_from_slice(&(vendor.len() as u32).to_le_bytes());
@@ -351,7 +351,7 @@ mod tests {
 
     #[test]
     fn converts_48000_stereo_to_valid_ogg() {
-        let dir = std::env::temp_dir().join("record_rs_test");
+        let dir = std::env::temp_dir().join("ruvox_test");
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("t48.wav");
         make_wav(wav.to_str().unwrap(), 2, 48000, 1.0);
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn resamples_44100_to_48000() {
-        let dir = std::env::temp_dir().join("record_rs_test");
+        let dir = std::env::temp_dir().join("ruvox_test");
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("t44.wav");
         make_wav(wav.to_str().unwrap(), 2, 44100, 0.5);

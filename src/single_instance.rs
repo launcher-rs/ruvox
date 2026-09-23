@@ -1,9 +1,9 @@
 //! 单实例防护:命名互斥锁防止多开,并支持新实例唤起已有实例的窗口。
 //!
-//! - 首次启动:创建 `Local\record_rs` 互斥锁并持有到进程结束(句柄故意泄漏,
+//! - 首次启动:创建 `Local\ruvox` 互斥锁并持有到进程结束(句柄故意泄漏,
 //!   由 OS 在进程退出时回收),后续实例 `CreateMutexW` 会得到
 //!   `ERROR_ALREADY_EXISTS`,判断为多开。
-//! - 多开时:置位 `Local\record_rs_show` 命名事件,通知已在运行的实例把
+//! - 多开时:置位 `Local\ruvox_show` 命名事件,通知已在运行的实例把
 //!   主界面唤起(它有托盘驻留逻辑,窗口可能已隐藏),然后本进程退出。
 
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -13,8 +13,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject};
 
-const MUTEX_NAME: &str = "Local\\record_rs_single_instance";
-const SHOW_EVENT_NAME: &str = "Local\\record_rs_show_window";
+const MUTEX_NAME: &str = "Local\\ruvox_single_instance";
+const SHOW_EVENT_NAME: &str = "Local\\ruvox_show_window";
 
 /// 本进程持有的单实例互斥锁句柄。放进 static 保证进程生命周期内不被释放,
 /// 进程退出时由 OS 自动回收。

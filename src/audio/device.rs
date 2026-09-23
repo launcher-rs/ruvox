@@ -19,7 +19,7 @@ pub struct RecordResult {
     pub duration: f64,
 }
 
-/// 一条录制历史记录,持久化到配置文件(`%APPDATA%\record_rs\history.json`)。
+/// 一条录制历史记录,持久化到配置文件(`%APPDATA%\ruvox\history.json`)。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct HistoryEntry {
     pub device: String,   // 设备名
@@ -59,15 +59,40 @@ pub fn recordings_dir() -> Result<String, String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// 应用配置目录的绝对路径(`%APPDATA%\record_rs`),不存在则自动创建。
+/// 应用配置目录的绝对路径(`%APPDATA%\ruvox`),不存在则自动创建。
 ///
 /// 与录音文件分开存放:设置(settings.json)与历史(history.json)这类
 /// 缓存不随 `recordings` 目录混在一起。
+///
+/// 改名迁移:曾用名 `record_rs` 时期的旧配置目录如存在,且新目录下
+/// 对应文件缺失,会自动复制过来,老用户升级不丢设置与历史。
 pub fn config_dir() -> Result<String, String> {
     let base = std::env::var("APPDATA")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    let dir = base.join("record_rs");
+    let dir = base.join("ruvox");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    migrate_legacy_config(&base, &dir);
     Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 从旧 `record_rs` 配置目录迁移 settings.json / history.json。
+///
+/// 只复制新目录缺失的文件,不覆盖、不删除旧目录,失败静默跳过
+/// （配置缺失时上层本就回落默认值,不应阻塞启动）。
+fn migrate_legacy_config(base: &std::path::Path, dir: &std::path::Path) {
+    // 旧目录不存在时直接返回,避免无谓 IO。
+    let legacy = base.join("record_rs");
+    if legacy == dir || !legacy.is_dir() {
+        return;
+    }
+    for name in ["settings.json", "history.json"] {
+        let target = dir.join(name);
+        if !target.exists() {
+            let source = legacy.join(name);
+            if source.is_file() {
+                let _ = std::fs::copy(&source, &target);
+            }
+        }
+    }
 }

@@ -1,4 +1,6 @@
-// 系统音频回环录制 GUI(rgpui + rgpui-component)
+//! 应用入口模块：初始化 rgpui，挂载主窗口与托盘，单实例常驻。
+//!
+//! Ruvox（拾声）：录制系统声音，拾取所闻。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
@@ -43,7 +45,7 @@ fn main() {
 
         // 系统托盘:图标 + 工具提示 + 右键菜单。
         cx.set_tray_icon(Some(include_bytes!("../assets/tray_idle.png")));
-        cx.set_tray_tooltip("record_rs 录音工具");
+        cx.set_tray_tooltip("Ruvox · 拾声");
         cx.set_tray_menu(vec![
             TrayMenuItem::Action {
                 label: "显示窗口".into(),
@@ -74,7 +76,7 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
-                    title: Some("record_rs".into()),
+                    title: Some("Ruvox · 拾声".into()),
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
