@@ -120,3 +120,7 @@ cargo test
 ## 贡献
 
 欢迎提交 Issue 与 PR。提交代码前请阅读 `AGENTS.md`。
+
+## License
+
+Apache-2.0，见 `LICENSE-APACHE`。
