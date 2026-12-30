@@ -34,9 +34,11 @@ pub fn create_encoder(
     sample_rate: u32,
 ) -> Result<Box<dyn Encoder>, String> {
     match format {
-        super::config::OutputFormat::Wav => {
-            Ok(Box::new(wav::WavEncoder::create(output, channels, sample_rate)?))
-        }
+        super::config::OutputFormat::Wav => Ok(Box::new(wav::WavEncoder::create(
+            output,
+            channels,
+            sample_rate,
+        )?)),
         super::config::OutputFormat::Opus => {
             Ok(Box::new(opus::OggOpusEncoder::create(output, channels)?))
         }

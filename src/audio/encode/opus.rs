@@ -10,11 +10,11 @@
 use std::fs::File;
 use std::io::{BufWriter, Write};
 
-use super::codec::{OpusEncoder as _, OpusEncoderImpl};
 use super::Encoder;
-use crate::audio::resample::{StreamingResampler, OPUS_SAMPLE_RATE};
+use super::codec::{OpusEncoder as _, OpusEncoderImpl};
+use crate::audio::resample::{OPUS_SAMPLE_RATE, StreamingResampler};
 
-const OPUS_FRAME: usize = 960;        // 48 kHz 下 20 ms 的采样数
+const OPUS_FRAME: usize = 960; // 48 kHz 下 20 ms 的采样数
 const OGG_PAGE_THRESHOLD: usize = 4096;
 
 /// 流式 Ogg-Opus 编码器。
@@ -43,7 +43,11 @@ fn ogg_crc_table() -> [u32; 256] {
     for (i, slot) in table.iter_mut().enumerate() {
         let mut r = (i as u32) << 24;
         for _ in 0..8 {
-            r = if r & 0x8000_0000 != 0 { (r << 1) ^ 0x04c1_1db7 } else { r << 1 };
+            r = if r & 0x8000_0000 != 0 {
+                (r << 1) ^ 0x04c1_1db7
+            } else {
+                r << 1
+            };
         }
         *slot = r;
     }
@@ -99,6 +103,8 @@ fn ogg_page_packets(
         payload.extend_from_slice(p);
     }
 
+    // 单页 lacing 段表最多 255 字节,调用方 write_page 已按此上限切分。
+    debug_assert!(segs.len() <= 255, "单页 Ogg 段表超过 255");
     let mut page = Vec::with_capacity(27 + segs.len() + data_len);
     page.extend_from_slice(b"OggS");
     page.push(0); // version
@@ -142,8 +148,8 @@ fn opus_tags() -> Vec<u8> {
 impl OggOpusEncoder {
     pub fn create(path: &str, channels: u16) -> Result<Self, String> {
         let channels = channels as usize;
-        let mut enc = OpusEncoderImpl::new(OPUS_SAMPLE_RATE as i32, channels)
-            .map_err(|e| e.to_string())?;
+        let mut enc =
+            OpusEncoderImpl::new(OPUS_SAMPLE_RATE as i32, channels).map_err(|e| e.to_string())?;
         let preskip = enc.lookahead().min(u16::MAX as usize) as u16;
 
         let file = BufWriter::new(File::create(path).map_err(|e| e.to_string())?);
@@ -168,7 +174,13 @@ impl OggOpusEncoder {
 
     fn write_headers(&mut self) -> Result<(), String> {
         let ch = self.channels as u8;
-        let head = ogg_page_packets(0x02, 0, self.serial, self.seq, &[opus_head(ch, self.preskip)]);
+        let head = ogg_page_packets(
+            0x02,
+            0,
+            self.serial,
+            self.seq,
+            &[opus_head(ch, self.preskip)],
+        );
         self.file.write_all(&head).map_err(|e| e.to_string())?;
         self.seq += 1;
         let tags = ogg_page_packets(0x00, 0, self.serial, self.seq, &[opus_tags()]);
@@ -222,16 +234,39 @@ impl OggOpusEncoder {
         }
     }
 
+    /// 把缓存的数据包拆成若干页写出,保证每页 lacing 段表不超过 255 字节。
+    ///
+    /// 静音时 opus-rs 的 DTX 只输出 1 字节包,若按字节阈值(4096)攒页,
+    /// 一页会有 4096 个段,段表长度截断成 u8 后文件损坏、无法解码与混音。
     fn write_page(&mut self, header_type: u8) -> Result<(), String> {
-        let page = ogg_page_packets(
-            header_type,
-            self.fed.saturating_sub(u64::from(self.preskip)),
-            self.serial,
-            self.seq,
-            &self.packets,
-        );
-        self.file.write_all(&page).map_err(|e| e.to_string())?;
-        self.seq += 1;
+        let total_granule = self.fed.saturating_sub(u64::from(self.preskip));
+        let mut start = 0;
+        while start < self.packets.len() {
+            let mut segs_len = 0usize;
+            let mut end = start;
+            while end < self.packets.len() {
+                let need = ogg_lace_single(&self.packets[end]).len();
+                if segs_len + need > 255 {
+                    break;
+                }
+                segs_len += need;
+                end += 1;
+            }
+            let is_last = end == self.packets.len();
+            // 只有最后一页携带 EOS 标志与总 granule,中间页按普通数据页写。
+            let flags = if is_last { header_type } else { 0x00 };
+            let granule = if is_last { total_granule } else { 0 };
+            let page = ogg_page_packets(
+                flags,
+                granule,
+                self.serial,
+                self.seq,
+                &self.packets[start..end],
+            );
+            self.file.write_all(&page).map_err(|e| e.to_string())?;
+            self.seq += 1;
+            start = end;
+        }
         self.packets.clear();
         self.page_bytes = 0;
         Ok(())
@@ -338,8 +373,7 @@ mod tests {
         let mut w = WavWriter::new(path, channels, rate).unwrap();
         let n = (rate as f64 * seconds) as usize;
         for i in 0..n {
-            let s = ((i as f32 * 440.0 * 2.0 * std::f32::consts::PI / rate as f32)
-                .sin()
+            let s = ((i as f32 * 440.0 * 2.0 * std::f32::consts::PI / rate as f32).sin()
                 * 0.5
                 * 32767.0) as i16;
             for _ in 0..channels {
@@ -398,8 +432,7 @@ mod tests {
         let frame = OPUS_FRAME;
         let mut input = Vec::with_capacity(frame * 2);
         for i in 0..frame {
-            let s = (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / OPUS_SAMPLE_RATE as f32)
-                .sin()
+            let s = (i as f32 * 440.0 * 2.0 * std::f32::consts::PI / OPUS_SAMPLE_RATE as f32).sin()
                 * 0.5;
             input.push(s);
             input.push(s);
@@ -431,6 +464,37 @@ mod tests {
             data[off + 15],
         ]);
         assert_eq!(rate, OPUS_SAMPLE_RATE, "head reports 48 kHz after resample");
+    }
+
+    /// 长时间静音会产生大量 1 字节 DTX 包,分页必须保证 Ogg 结构始终合法。
+    #[test]
+    fn long_silence_keeps_valid_ogg_pages() {
+        let dir = std::env::temp_dir().join("ruvox_test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("long_silence.opus");
+        let path_str = path.to_str().unwrap();
+        let mut enc = OggOpusEncoder::create(path_str, 2).unwrap();
+        let silent = vec![0.0f32; OPUS_FRAME * 2 * 5000];
+        enc.push(&silent, 2, OPUS_SAMPLE_RATE).unwrap();
+        enc.finish().unwrap();
+
+        let data = std::fs::read(&path).unwrap();
+        let mut pos = 0usize;
+        let mut pages = 0usize;
+        while pos + 27 <= data.len() {
+            assert_eq!(&data[pos..pos + 4], b"OggS", "页魔数错误(偏移 {pos})");
+            let nsegs = data[pos + 26] as usize;
+            assert!(nsegs <= 255, "段表超长");
+            let body: usize = data[pos + 27..pos + 27 + nsegs]
+                .iter()
+                .map(|&s| s as usize)
+                .sum();
+            pos += 27 + nsegs + body;
+            pages += 1;
+        }
+        assert_eq!(pos, data.len(), "存在残缺页");
+        assert!(pages > 3, "静音应分成多页：{pages}");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// 用与当前编码后端匹配的解码器解码一个包,返回采样绝对值的峰值。

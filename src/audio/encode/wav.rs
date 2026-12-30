@@ -18,7 +18,11 @@ pub struct WavWriter {
 }
 
 impl WavWriter {
-    pub fn new(path: &str, channels: u16, sample_rate: u32) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn new(
+        path: &str,
+        channels: u16,
+        sample_rate: u32,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let file = BufWriter::new(File::create(path)?);
         Ok(Self {
             file,

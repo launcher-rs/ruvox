@@ -72,8 +72,8 @@ pub fn data_to_f32(
     format: cpal::SampleFormat,
     peak: &std::sync::atomic::AtomicU32,
 ) -> Result<(), String> {
-    use cpal::{I24, U24};
     use cpal::SampleFormat as SF;
+    use cpal::{I24, U24};
     let r = match format {
         SF::I8 => collect_f32::<i8>(out, data, peak),
         SF::U8 => collect_f32::<u8>(out, data, peak),

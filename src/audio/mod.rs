@@ -20,10 +20,13 @@ pub mod mix;
 pub mod pipeline;
 pub mod resample;
 
-pub use config::{OutputFormat, Settings, load_settings, save_settings};
+pub use config::{CaptureSource, OutputFormat, Settings, load_settings, save_settings};
 pub use device::{
     DeviceInfo, HistoryEntry, RecordResult, config_dir, list_devices, recordings_dir,
 };
 pub use history::{load_history, save_history};
 pub use mix::mix_session;
-pub use pipeline::{RecordingState, start_recording, stop_and_finalize};
+pub use pipeline::{
+    RecordingState, start_recording, start_recording_all_inputs, start_recording_all_outputs,
+    stop_and_finalize,
+};

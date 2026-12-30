@@ -12,11 +12,9 @@ const MAX_ENTRIES: usize = 200;
 
 /// 历史配置文件完整路径(位于应用配置目录)。
 fn history_path() -> Option<std::path::PathBuf> {
-    super::config_dir().ok().map(|dir| {
-        Path::new(&dir)
-            .join(HISTORY_FILE)
-            .to_owned()
-    })
+    super::config_dir()
+        .ok()
+        .map(|dir| Path::new(&dir).join(HISTORY_FILE).to_owned())
 }
 
 /// 读取历史记录;文件不存在或解析失败时返回空列表。

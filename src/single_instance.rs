@@ -11,7 +11,9 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::System::Threading::{CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject,
+};
 
 const MUTEX_NAME: &str = "Local\\ruvox_single_instance";
 const SHOW_EVENT_NAME: &str = "Local\\ruvox_show_window";

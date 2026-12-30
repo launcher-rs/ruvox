@@ -111,9 +111,7 @@ impl OpusEncoder for OpusRsEncoder {
 // ================================ 后端选择 =====================================
 
 #[cfg(not(any(feature = "backend-opus2", feature = "backend-opus-rs")))]
-compile_error!(
-    "必须启用一个 Opus 编码器后端:feature backend-opus2(默认)或 backend-opus-rs"
-);
+compile_error!("必须启用一个 Opus 编码器后端:feature backend-opus2(默认)或 backend-opus-rs");
 
 #[cfg(all(feature = "backend-opus2", feature = "backend-opus-rs"))]
 compile_error!("backend-opus2 与 backend-opus-rs 只能二选一");

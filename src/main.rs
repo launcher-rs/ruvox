@@ -4,14 +4,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod autostart;
+mod log;
 mod single_instance;
 mod ui;
+mod updater;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use rgpui::{
-    ActiveTheme, App, Bounds, TitlebarOptions, TrayIconEvent, TrayMenuItem, WindowBounds,
-    WindowOptions, size, px, prelude::*,
+    ActiveTheme, App, Bounds, Entity, WindowBounds, prelude::*, px, size, title_bar::TitleBar,
 };
 use rgpui_platform::application;
 
@@ -21,6 +25,8 @@ fn main() {
         single_instance::request_show_window();
         return;
     }
+    // 初始化诊断日志（写入 %APPDATA%\ruvox\ruvox.log），随后才执行其余启动流程。
+    log::init();
 
     let app = application();
     app.run(|cx: &mut App| {
@@ -33,7 +39,7 @@ fn main() {
             loop {
                 timer.await;
                 if single_instance::take_show_request() {
-                    cx.update(show_window);
+                    cx.update(ui::tray::show_window);
                 }
                 timer = cx.background_executor().timer(Duration::from_millis(300));
             }
@@ -43,66 +49,30 @@ fn main() {
         // 关闭窗口只是隐藏到托盘,不退出;仅托盘菜单「退出」才真正退出。
         cx.set_keep_alive_without_windows(true);
 
-        // 系统托盘:图标 + 工具提示 + 右键菜单。
-        cx.set_tray_icon(Some(include_bytes!("../assets/tray_idle.png")));
-        cx.set_tray_tooltip("Ruvox · 拾声");
-        cx.set_tray_menu(vec![
-            TrayMenuItem::Action {
-                label: "显示窗口".into(),
-                id: "show_window".into(),
-            },
-            TrayMenuItem::Separator,
-            TrayMenuItem::Action {
-                label: "退出".into(),
-                id: "quit".into(),
-            },
-        ]);
-
-        // 左键 / 双击托盘图标 → 唤出主界面。
-        cx.on_tray_icon_event(|event, cx| {
-            if matches!(event, TrayIconEvent::LeftClick | TrayIconEvent::DoubleClick) {
-                show_window(cx);
-            }
-        });
-
-        // 托盘右键菜单动作。
-        cx.on_tray_menu_action(|id, cx| match id.as_ref() {
-            "show_window" => show_window(cx),
-            "quit" => cx.quit(),
-            _ => {}
-        });
+        // 主视图实体经 Rc 桥接给托盘回调：建窗后才能拿到，但回调需在此前注册。
+        let main_view: Rc<RefCell<Option<Entity<ui::RecorderApp>>>> = Rc::new(RefCell::new(None));
+        ui::tray::setup(cx, main_view.clone());
 
         let bounds = Bounds::centered(None, size(px(640.0), px(660.0)), cx);
-        cx.open_window(
-            WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Ruvox · 拾声".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                // 点关闭按钮时隐藏到托盘而非销毁窗口。
-                window.on_window_should_close(cx, |window, _cx| {
-                    window.hide_window();
-                    false
-                });
+        // 隐藏系统标题栏，由 TitleBar 组件自绘品牌、状态与窗口控制按钮；
+        // 仍保留窗口标题供任务栏 / Alt+Tab 与窗口查找识别。
+        let mut window_options = TitleBar::window_options();
+        window_options.titlebar = Some(rgpui::TitlebarOptions {
+            title: Some("Ruvox · 拾声".into()),
+            ..TitleBar::title_bar_options()
+        });
+        window_options.window_bounds = Some(WindowBounds::Windowed(bounds));
+        cx.open_window(window_options, |window, cx| {
+            // 点关闭按钮时隐藏到托盘而非销毁窗口。
+            window.on_window_should_close(cx, |window, _cx| {
+                window.hide_window();
+                false
+            });
 
-                let view = cx.new(ui::RecorderApp::new);
-                cx.new(|cx| {
-                    rgpui::Root::new(view, cx).bg(cx.theme().background)
-                })
-            },
-        )
+            let view = cx.new(ui::RecorderApp::new);
+            *main_view.borrow_mut() = Some(view.clone());
+            cx.new(|cx| rgpui::Root::new(view, cx).bg(cx.theme().background))
+        })
         .unwrap();
     });
-}
-
-/// 唤出主界面:窗口存在则激活显示;不存在(理论上不会)则不再重建,
-/// 保持托盘驻留。
-fn show_window(cx: &mut App) {
-    if let Some(&handle) = cx.windows().first() {
-        let _ = cx.update_window(handle, |_, window, _| window.activate_window());
-    }
 }

@@ -55,7 +55,7 @@ pub fn mix_session(results: &[RecordResult], format: OutputFormat) -> Result<Rec
     for (name, path) in &sources {
         match decode_audio_file(path) {
             Ok(t) => tracks.push(t),
-            Err(e) => eprintln!("mix: 跳过无法解码的源 {name}({path}): {e}"),
+            Err(e) => crate::log::warn(&format!("混音跳过无法解码的源 {name}（{path}）：{e}")),
         }
     }
     if tracks.len() < 2 {

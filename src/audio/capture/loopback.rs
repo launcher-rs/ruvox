@@ -1,13 +1,14 @@
 //! 回环捕获源:捕获系统输出设备(声卡输出)为输入流。
 
 use std::sync::{
+    Arc,
     atomic::{AtomicU32, Ordering},
-    mpsc, Arc,
+    mpsc,
 };
 
 use cpal::{
-    traits::{DeviceTrait, HostTrait, StreamTrait},
     Data, Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+    traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 
 const DEFAULT_DEVICE_ERR: &str = "no output device available";
@@ -49,9 +50,7 @@ where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let samples = data
-        .as_slice::<T>()
-        .ok_or("unexpected sample format")?;
+    let samples = data.as_slice::<T>().ok_or("unexpected sample format")?;
     let mut max: u32 = 0;
     for &s in samples {
         let v = s.to_sample::<f32>();
@@ -131,14 +130,12 @@ impl super::CaptureSource for LoopbackSource {
         2
     }
 
-    fn open(
-        &self,
-        tx: mpsc::Sender<SampleBlock>,
-        peak: Arc<AtomicU32>,
-    ) -> Result<Stream, String> {
+    fn open(&self, tx: mpsc::Sender<SampleBlock>, peak: Arc<AtomicU32>) -> Result<Stream, String> {
         let host = cpal::default_host();
         let devices: Result<Vec<Device>, String> = if self.all {
-            host.output_devices().map_err(|e| e.to_string()).map(|it| it.collect())
+            host.output_devices()
+                .map_err(|e| e.to_string())
+                .map(|it| it.collect())
         } else {
             let list: Vec<Device> = host.output_devices().map_err(|e| e.to_string())?.collect();
             match self.index {
@@ -175,7 +172,7 @@ impl super::CaptureSource for LoopbackSource {
                 move |data: &Data, _: &cpal::InputCallbackInfo| {
                     let mut buf: Vec<f32> = Vec::new();
                     if let Err(e) = convert_any_format(&mut buf, data, sample_format, &p) {
-                        eprintln!("capture error ({name}): {e}");
+                        crate::log::error(&format!("回环采样转换失败（{name}）：{e}"));
                         return;
                     }
                     let _ = tx.send(SampleBlock {
@@ -184,7 +181,7 @@ impl super::CaptureSource for LoopbackSource {
                         sample_rate,
                     });
                 },
-                move |err| eprintln!("stream error ({name_err}): {err}"),
+                move |err| crate::log::error(&format!("回环音频流异常（{name_err}）：{err}")),
                 None,
             )
             .map_err(|e| e.to_string())?;

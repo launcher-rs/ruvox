@@ -1,0 +1,61 @@
+# 发版与检查更新
+
+本文面向维护者，说明 Ruvox 的本地检查、GitHub Release 约定，以及应用内「检查更新」如何与之配合。
+用户安装 / 使用说明见仓库根目录的 [README](../README.md)。
+
+## 1. 本地检查（提交前）
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+发版前另外确认 release 档能编译：
+
+```bash
+cargo build --release
+```
+
+## 2. 版本与 tag 约定
+
+- `Cargo.toml` 的 `version` 与推送的 tag 必须一致，格式为 `vMAJOR.MINOR.PATCH`
+  （如 `v0.3.0`）。应用内检查更新会直接解析 `Cargo.toml` 的版本和 Release 的 `tag_name`
+  做三元组比较，tag 不带 `v` 前缀也可识别，但不要使用 `v1.2` 这类不完整格式。
+- 发正式版时打 tag 并推送：
+
+```bash
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+- 在 GitHub 上创建对应的 **正式 Release**（不要勾 `draft` / `prerelease`），
+  上传 Windows 产物 `ruvox-windows-x86_64.zip`（内含 `ruvox.exe`）。
+  只有正式 Release 会被 `/releases/latest` 返回，从而被应用内更新检查识别。
+
+## 3. 应用内检查更新机制
+
+入口：设置页「关于」Tab 的「检查更新」按钮，以及托盘右键菜单「检查更新」；
+网络请求在后台线程执行，不阻塞 UI 与录音。
+
+实现位于 `src/updater.rs`，复用 Windows 自带 WinHTTP，不引入第三方 HTTP 依赖：
+
+1. 请求 `https://api.github.com/repos/launcher-rs/ruvox/releases/latest`，
+   连接 / 发送 / 接收超时各 5 秒，响应体上限 256 KB；
+2. 解析 `tag_name`、`html_url`、`body`，跳过 `draft` / `prerelease`；
+3. 与 `env!("CARGO_PKG_VERSION")` 比较：
+   - 有新版本：界面显示版本号与发布说明摘要，提供「前往下载」打开发布页；
+   - 已是最新：提示「当前已是最新版本」；
+   - HTTP 404（尚未开源 / 无 Release）：提示「仓库暂无正式 Release」；
+   - HTTP 403（GitHub 未认证 API 限流）：给出「稍后重试或前往仓库 Releases 页查看」；
+   - 其他网络 / 解析错误：写诊断日志并在状态栏提示原因。
+4. 当前只做「检查 + 提示 + 打开发布页」，不自动替换运行中的 exe；
+   用户下载新版覆盖安装后，开机启动登记会在下次开启时按新 exe 路径自愈。
+
+## 4. 发布检查清单
+
+1. 更新 `Cargo.toml` 的 `version`（同步 `Cargo.lock`）；
+2. 在 `CHANGELOG.md` 补上本次版本条目与日期；
+3. 推送 `main`，确认本地检查全部通过；
+4. 打与版本号一致的 tag 并推送，创建正式 Release 并上传 Windows zip；
+5. 下载产物冒烟：启动 → 录制一次 → 停止 → 打开「关于」页检查更新，确认能识别新版本。
