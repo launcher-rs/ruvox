@@ -39,7 +39,7 @@ cargo test             # 运行测试（如有）
 ## 3. 代码风格
 
 - 使用 `cargo fmt` 默认风格，4 空格缩进。
-- 文件 / 模块按功能划分：`main.rs`（入口、自定义标题栏窗口选项、托盘、单实例接线）/ `single_instance.rs`（命名互斥锁防多开 + 唤起）/ `autostart.rs`（开机启动注册表登记，对齐 Rupix）/ `log.rs`（诊断日志，写入 `%APPDATA%\ruvox\ruvox.log`）/ `updater.rs`（GitHub Releases 更新检查，走 WinHTTP 零新增依赖）/ `ui/app.rs`（傻瓜 / 高级双界面状态机与渲染、自定义 TitleBar、rgpui-render 矢量声波条，含「关于」Tab）/ `ui/tray.rs`（托盘图标、提示、右键菜单与开始/停止录制）/ `audio/device.rs`（设备枚举、录音/配置目录）/ `audio/pipeline.rs`（录制流程编排、Goertzel 24 频段实时频谱）/ `audio/mix.rs`（多设备分轨混音）/ `audio/capture/`（回环捕获）/ `audio/encode/`（WAV 写入与 Opus 转换）/ `audio/resample.rs`（重采样）/ `audio/history.rs`（历史持久化）/ `audio/config.rs`（格式与设置持久化）。新增模块同步更新此行。
+- 文件 / 模块按功能划分：`main.rs`（入口、自定义标题栏窗口选项、托盘、单实例接线）/ `single_instance.rs`（命名互斥锁防多开 + 唤起）/ `autostart.rs`（开机启动注册表登记，对齐 Rupix）/ `log.rs`（诊断日志，写入 `%APPDATA%\ruvox\ruvox.log`）/ `updater.rs`（GitHub Releases 更新检查，走 WinHTTP 零新增依赖）/ `ui/app.rs`（傻瓜 / 高级双界面状态机与渲染、自定义 TitleBar、rgpui-render 矢量声波条，含「关于」Tab）/ `ui/tray.rs`（托盘图标、提示、右键菜单与开始/停止录制）/ `audio/device.rs`（设备枚举、录音/配置目录）/ `audio/pipeline.rs`（录制流程编排、Goertzel 24 频段实时频谱）/ `audio/mix.rs`（多设备分轨混音）/ `audio/capture/`（回环捕获）/ `audio/encode/`（WAV 写入与 Opus 转换）/ `audio/resample.rs`（重采样）/ `audio/history.rs`（历史持久化）/ `audio/config.rs`（格式与设置持久化）/ `audio/player.rs`（内置录音回放）。新增模块同步更新此行。
 - 公开 API 必须有文档注释，内部复杂逻辑必须有行内注释。
 - 错误处理优先返回 `Result<_, String>` 或自定义错误，禁止在库逻辑中直接 `unwrap()` / `expect()`（示例与测试代码除外）。
 - UI 文案默认中文，措辞与 `README.md` 操作说明保持一致。

@@ -30,7 +30,7 @@ const WAVE_HEIGHT: f32 = 60.0;
 /// 界面模式：傻瓜模式（默认，零配置一键录制）与高级模式（竖 tab 完整配置）。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum ViewMode {
-    /// 傻瓜模式：默认输出设备回环，Opus，一屏只保留主按钮与最近一条记录。
+    /// 傻瓜模式：所有输出设备回环，Opus，一屏只保留主按钮与最近一条记录。
     #[default]
     Simple,
     /// 高级模式：设备、格式、目录、混音、历史与关于页全可调。
@@ -87,6 +87,7 @@ pub struct RecorderApp {
     autostart: bool,                     // 开机启动开关（实时读注册表）
     update_state: UpdateState,           // 更新检查状态
     active: Option<Arc<RecordingState>>, // 进行中的录制
+    player: audio::BuiltInPlayer,        // 内置录音回放(rgpui-audio)
     history: Vec<audio::HistoryEntry>,   // 录制历史(持久化)
     recent_collapsed: bool,              // 傻瓜模式「最近录音」是否折叠
     message: SharedString,
@@ -125,6 +126,8 @@ impl RecorderApp {
             loop {
                 timer.await;
                 let _ = this.update(cx, |app, cx| {
+                    // 内置播放器每 100ms 检查语音是否自然结束，并驱动播放进度刷新。
+                    app.player.tick();
                     if let Some(state) = &app.active {
                         // 简洁模式跟随所有输出设备：耳机/扬声器插拔时自动补开或收尾回环流。
                         if last_sync.elapsed() >= Duration::from_secs(1) {
@@ -142,6 +145,10 @@ impl RecorderApp {
                         cx.notify();
                     } else if last_tip_sec.take().is_some() {
                         cx.set_tray_tooltip("Ruvox · 拾声");
+                    }
+                    // 内置播放期间刷新进度条 / 已播时长；播放自然结束时 tick() 会清空状态。
+                    if app.player.is_active() {
+                        cx.notify();
                     }
                 });
                 timer = cx.background_executor().timer(Duration::from_millis(100));
@@ -167,6 +174,7 @@ impl RecorderApp {
             autostart: autostart::is_enabled(),
             update_state: UpdateState::Idle,
             active: None,
+            player: audio::BuiltInPlayer::new(),
             history,
             recent_collapsed: true, // 默认折叠，保持傻瓜模式一屏清爽
             message: SharedString::from(""),
@@ -225,6 +233,8 @@ impl RecorderApp {
         if self.active.is_some() {
             return;
         }
+        // 先停掉内置回放，避免播放声音被「所有输出设备」回环录进新录音。
+        self.player.stop();
         // 每次录制一个会话目录,分轨与混音成品都归档在里面,天然关联、方便管理。
         let ts = timestamp();
         let mut session = format!("{}\\recording-{ts}", self.save_dir);
@@ -309,6 +319,11 @@ impl RecorderApp {
     fn finish_recording(&mut self, app: &RecordingState) -> String {
         log::info(&format!("停止录制，耗时 {} 秒", app.elapsed_secs()));
         let mut results = audio::stop_and_finalize(app);
+        // 全程无有效声音：静音分轨已在管线中删除，这里直接告知用户，不写空历史。
+        if results.is_empty() {
+            log::info("本次录制未检测到有效声音，未保存录音");
+            return "未检测到声音，未保存录音".to_string();
+        }
         // 多分轨且开了混音开关时额外混一轨(失败也不影响分轨,仅记日志)。
         if self.mix && results.len() >= 2 {
             match audio::mix_session(&results, self.format) {
@@ -358,6 +373,47 @@ impl RecorderApp {
 
     pub fn on_open_folder(&mut self, cx: &mut Context<Self>) {
         self.open_dir(&self.save_dir.clone(), cx);
+    }
+
+    /// 点击录音条目：内置播放；再次点击同一条则暂停/继续。
+    ///
+    /// 先校验文件是否含有效音频；只有文件本身可播放而内置输出后端失败时，
+    /// 才降级到系统默认播放器，避免把损坏的空录音交给外部播放器。
+    pub fn on_play(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.player.active_path() == Some(path) {
+            let state = self.player.toggle_pause();
+            self.message = SharedString::from(match state {
+                audio::PlaybackState::Paused => "已暂停播放",
+                _ => "继续播放",
+            });
+            cx.notify();
+            return;
+        }
+        if !audio::history::is_playable_recording(path) {
+            log::warn(&format!("跳过无法播放的空/损坏录音：{path}"));
+            self.message = SharedString::from("该录音没有有效声音或文件已损坏，无法播放");
+            cx.notify();
+            return;
+        }
+        match self.player.play(path) {
+            Ok(()) => {
+                self.message = SharedString::from(format!("内置播放：{}", file_name(path)));
+            }
+            Err(e) => {
+                log::warn(&format!("{e}（{path}），回退系统播放器"));
+                open_file(path);
+                self.message =
+                    SharedString::from(format!("内置播放不可用，已用系统播放器打开：{e}"));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 停止内置播放并清空进度状态。
+    pub fn on_stop_playback(&mut self, cx: &mut Context<Self>) {
+        self.player.stop();
+        self.message = SharedString::from("已停止播放");
+        cx.notify();
     }
 
     /// 打开指定的本地目录（录音目录 / 日志目录共用）。
@@ -690,6 +746,13 @@ impl RecorderApp {
         if let Some(latest) = self.history.first().cloned() {
             let path = latest.path.clone();
             let collapsed = self.recent_collapsed;
+            // 当前曲目是否正在内置播放（含暂停），用于切换按钮文案与显示进度。
+            let playing_here = self.player.active_path() == Some(path.as_str());
+            let play_state = if playing_here {
+                self.player.state()
+            } else {
+                audio::PlaybackState::Idle
+            };
             let mut card = div()
                 .v_flex()
                 .gap_3()
@@ -749,7 +812,24 @@ impl RecorderApp {
                                         format_duration(latest.duration),
                                         format_size(latest.size_bytes)
                                     )),
-                            ),
+                            )
+                            .when(playing_here, |this| {
+                                this.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(6.0))
+                                        .bg(rgba(0x6366f118))
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x4f46e5))
+                                        .child(match play_state {
+                                            audio::PlaybackState::Paused => "已暂停",
+                                            _ => "播放中",
+                                        }),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -767,26 +847,65 @@ impl RecorderApp {
                     ),
             );
             if !collapsed {
-                card = card.child(
-                    div()
-                        .flex()
-                        .gap_2()
+                let mut row = div().flex().items_center().gap_2();
+                if playing_here {
+                    // 内置播放中：提供暂停/继续与停止，并展示固定宽度的播放进度。
+                    let pos = self.player.position().unwrap_or(0.0);
+                    row = row
                         .child(
-                            Button::new("simple_play")
+                            Button::new("simple_play_toggle")
                                 .secondary()
-                                .label("播放")
-                                .on_click(cx.listener(move |_, _, _, _| {
-                                    open_file(&path);
+                                .label(if play_state == audio::PlaybackState::Paused {
+                                    "继续"
+                                } else {
+                                    "暂停"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.on_play(&path, cx);
                                 })),
                         )
                         .child(
-                            Button::new("simple_open_dir")
+                            Button::new("simple_play_stop")
                                 .secondary()
-                                .label("打开所在文件夹")
+                                .label("停止")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.on_open_folder(cx);
+                                    this.on_stop_playback(cx);
                                 })),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .whitespace_nowrap()
+                                .text_color(rgb(0x64748b))
+                                .child(format!(
+                                    "{}{}",
+                                    format_duration(pos),
+                                    if latest.duration > 0.0 {
+                                        format!(" / {}", format_duration(latest.duration))
+                                    } else {
+                                        String::new()
+                                    }
+                                )),
+                        );
+                } else {
+                    row = row.child(
+                        Button::new("simple_play")
+                            .secondary()
+                            .label("播放")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.on_play(&path, cx);
+                            })),
+                    );
+                }
+                card = card.child(
+                    row.child(
+                        Button::new("simple_open_dir")
+                            .secondary()
+                            .label("打开所在文件夹")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.on_open_folder(cx);
+                            })),
+                    ),
                 );
             }
             bottom = bottom.child(card);
@@ -1165,7 +1284,7 @@ impl RecorderApp {
                         div()
                             .text_sm()
                             .text_color(rgb(0x94a3b8))
-                            .child("点击记录可直接播放，清空历史不会删除磁盘上的音频文件"),
+                            .child("点击记录可内置播放（再次点击暂停 / 继续），清空历史不会删除磁盘上的音频文件"),
                     ),
             )
             .child(
@@ -1182,6 +1301,14 @@ impl RecorderApp {
                             .children(self.history.iter().enumerate().map(|(idx, h)| {
                                 let path = h.path.clone();
                                 let is_opus = h.format == "opus";
+                                // 正在内置播放的条目高亮，并显示实时播放进度。
+                                let playing_here =
+                                    self.player.active_path() == Some(path.as_str());
+                                let play_state = if playing_here {
+                                    self.player.state()
+                                } else {
+                                    audio::PlaybackState::Idle
+                                };
                                 div()
                                     .id(("history_item", idx))
                                     .flex()
@@ -1190,9 +1317,17 @@ impl RecorderApp {
                                     .w_full()
                                     .p_3()
                                     .rounded(px(14.0))
-                                    .bg(rgba(0xffffffdd))
+                                    .bg(if playing_here {
+                                        rgba(0xf5f3ffee)
+                                    } else {
+                                        rgba(0xffffffdd)
+                                    })
                                     .border(px(1.0))
-                                    .border_color(rgba(0xcbd5e1aa))
+                                    .border_color(if playing_here {
+                                        rgba(0x818cf8cc)
+                                    } else {
+                                        rgba(0xcbd5e1aa)
+                                    })
                                     .shadow(vec![box_shadow(
                                         px(0.0),
                                         px(4.0),
@@ -1206,8 +1341,8 @@ impl RecorderApp {
                                             .bg(rgba(0xffffff))
                                             .border_color(rgba(0x818cf899))
                                     })
-                                    .on_click(cx.listener(move |_this, _, _, _| {
-                                        open_file(&path);
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.on_play(&path, cx);
                                     }))
                                     .child(
                                         div()
@@ -1234,6 +1369,20 @@ impl RecorderApp {
                                                     })
                                                     .child(if is_opus { "Opus" } else { "WAV" }),
                                             )
+                                            .when(playing_here, |this| {
+                                                this.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .text_size(px(11.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(0x4f46e5))
+                                                        .child(match play_state {
+                                                            audio::PlaybackState::Paused => "已暂停",
+                                                            _ => "播放中",
+                                                        }),
+                                                )
+                                            })
                                             .child(
                                                 div()
                                                     .flex_1()
@@ -1281,6 +1430,23 @@ impl RecorderApp {
                                                     .text_color(rgb(0x64748b))
                                                     .child(file_name(&h.path))
                                             )
+                                            .when(playing_here, |this| {
+                                                this.child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .text_size(px(12.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(rgb(0x4f46e5))
+                                                        .child(format!(
+                                                            "{} / {}",
+                                                            format_duration(
+                                                                self.player.position().unwrap_or(0.0)
+                                                            ),
+                                                            format_duration(h.duration)
+                                                        )),
+                                                )
+                                            })
                                     )
                             }))
                             .when(count == 0, |this| {
@@ -1591,14 +1757,13 @@ fn file_name(path: &str) -> String {
         .unwrap_or_else(|| path.to_string())
 }
 
-/// 用系统默认程序打开文件(Windows)。
+/// 用系统默认程序打开文件(Windows)，仅作内置播放器不可用时的降级通道。
 fn open_file(path: &str) {
     let _ = std::process::Command::new("cmd")
         .args(["/c", "start", "", path])
         .spawn();
 }
 
-/// 时长转为友好格式:<60 秒显示「N 秒」,否则「MM:SS」,超 1 小时「H:MM:SS」。
 /// 格式化时长为固定 8 字符的 `时:分:秒`,避免录制时数字位数变化引起文字抖动。
 fn format_duration(secs: f64) -> String {
     let t = secs.round().max(0.0) as u64;

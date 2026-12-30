@@ -79,11 +79,16 @@ pub fn mix_session(results: &[RecordResult], format: OutputFormat) -> Result<Rec
     enc.finish()?;
 
     let duration = mixed.len() as f64 / MIX_CHANNELS as f64 / OPUS_SAMPLE_RATE as f64;
+    let audible_secs = results
+        .iter()
+        .map(|r| r.audible_secs)
+        .fold(0.0_f64, f64::max);
     let mut result = RecordResult {
         name: "混音".into(),
         wav: String::new(),
         opus: String::new(),
         duration,
+        audible_secs,
     };
     match format {
         OutputFormat::Wav => result.wav = out_str,
@@ -335,12 +340,14 @@ mod tests {
                 wav: a.to_string_lossy().into_owned(),
                 opus: String::new(),
                 duration: 1.0,
+                audible_secs: 1.0,
             },
             RecordResult {
                 name: "输入".into(),
                 wav: b.to_string_lossy().into_owned(),
                 opus: String::new(),
                 duration: 1.5,
+                audible_secs: 1.5,
             },
         ];
         let mixed = mix_session(&results, OutputFormat::Wav).expect("mix should succeed");
@@ -366,6 +373,7 @@ mod tests {
             wav: "dummy.wav".into(),
             opus: String::new(),
             duration: 1.0,
+            audible_secs: 1.0,
         }];
         assert!(mix_session(&one, OutputFormat::Wav).is_err());
         assert!(mix_session(&[], OutputFormat::Wav).is_err());
@@ -461,6 +469,7 @@ mod tests {
                 wav: String::new(),
                 opus: p.clone(),
                 duration: 0.5,
+                audible_secs: 0.5,
             })
             .collect();
         let mixed = mix_session(&results, OutputFormat::Opus).expect("opus mix should succeed");

@@ -12,6 +12,9 @@ cpal = "0.18.1"
 # effects 特性开启 rgpui 内建极光/脉冲等装饰特效（Aurora 等），无需新增依赖。
 rgpui = { version = "1.9.4", features = ["effects"] }
 rgpui-platform = "1.9.2"
+# 内置录音回放：rgpui 家族音频运行时，cpal-backend 提供真实输出与 ruzora 解码，
+# 支持直接播放本应用产出的 Ogg-Opus / WAV，无需唤起系统默认播放器。
+rgpui-audio = { version = "0.1.2", features = ["cpal-backend"] }
 # 高级渲染扩展：SvgPath 矢量声波条（渐变 + 发光）；关闭默认 gpu 特性控制体积。
 rgpui-render = { version = "1.9.2", default-features = false }
 serde = { version = "1", features = ["derive"] }

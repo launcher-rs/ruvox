@@ -21,6 +21,15 @@ const CHANNEL_CAP: usize = 64;
 /// 实时声波条使用的频段数量。
 pub const SPECTRUM_BANDS: usize = 24;
 
+/// 判定「有声音」的瞬时幅度阈值（约 -46 dBFS）。
+/// WASAPI 回环静音时采样精确为 0，该阈值可滤掉极微弱底噪而不误杀轻声语音或音乐。
+const AUDIBLE_THRESHOLD: f32 = 0.005;
+
+/// 判定一条分轨值得保存的最短可闻时长（秒）。
+/// 低于此值说明这次录制期间系统几乎没有播放声音，产生的 Opus 只有容器头或空 DTX 包，
+/// 播放器无法解码，直接丢弃比留下损坏文件更合理。
+const MIN_AUDIBLE_SECS: f64 = 0.05;
+
 // ---------------------------------------------------------------------------
 // 实时会话
 // ---------------------------------------------------------------------------
@@ -42,12 +51,14 @@ impl Session {
                 wav: String::new(),
                 opus: String::new(),
                 duration: 0.0,
+                audible_secs: 0.0,
             }),
             None => RecordResult {
                 name: self.name,
                 wav: String::new(),
                 opus: String::new(),
                 duration: 0.0,
+                audible_secs: 0.0,
             },
         }
     }
@@ -117,11 +128,16 @@ fn open_session(
     let worker = std::thread::spawn(move || {
         let mut enc = encoder;
         let mut frames: u64 = 0;
+        let mut audible_frames: u64 = 0;
         loop {
             match rx.recv_timeout(Duration::from_millis(1)) {
                 Ok(block) => {
-                    frames =
-                        frames.wrapping_add((block.samples.len() / block.channels as usize) as u64);
+                    let block_frames = (block.samples.len() / block.channels as usize) as u64;
+                    frames = frames.wrapping_add(block_frames);
+                    // 统计真正有声音的采样块：纯静音回放只产生 DTX/空包，不能作为有效录音保存。
+                    if block_has_audible_sound(&block.samples) {
+                        audible_frames = audible_frames.wrapping_add(block_frames);
+                    }
                     // 声波条频谱在 worker 线程计算，避免加重实时采集回调负担。
                     update_spectrum(
                         &block.samples,
@@ -143,7 +159,11 @@ fn open_session(
         }
         // 停流后仍在通道里的残留块照单全收,再封口。
         while let Ok(block) = rx.recv_timeout(Duration::from_millis(50)) {
-            frames = frames.wrapping_add((block.samples.len() / block.channels as usize) as u64);
+            let block_frames = (block.samples.len() / block.channels as usize) as u64;
+            frames = frames.wrapping_add(block_frames);
+            if block_has_audible_sound(&block.samples) {
+                audible_frames = audible_frames.wrapping_add(block_frames);
+            }
             if let Err(e) = enc.push(&block.samples, block.channels, block.sample_rate) {
                 crate::log::error(&format!("编码写入失败（{s_name}）：{e}"));
             }
@@ -157,6 +177,7 @@ fn open_session(
             wav: String::new(),
             opus: String::new(),
             duration: frames as f64 / s_rate as f64,
+            audible_secs: audible_frames as f64 / s_rate as f64,
         };
         match format {
             OutputFormat::Wav => result.wav = path,
@@ -593,8 +614,36 @@ fn launch(
     }))
 }
 
+/// 采样块中是否存在超过可闻阈值的样本。
+fn block_has_audible_sound(samples: &[f32]) -> bool {
+    samples.iter().any(|&s| s.abs() >= AUDIBLE_THRESHOLD)
+}
+
+/// 判定一条分轨是否包含足够的有效声音，可供混音与历史写入前过滤。
+pub fn has_audible_sound(result: &RecordResult) -> bool {
+    result.audible_secs >= MIN_AUDIBLE_SECS
+}
+
+/// 删除全程静音的分轨文件：这类 Opus 只有容器头或 1 字节 DTX 包，
+/// 播放器无法解码，留着只会让用户点开损坏文件。
+fn discard_silent_track(result: &RecordResult) {
+    let path = if !result.opus.is_empty() {
+        &result.opus
+    } else {
+        &result.wav
+    };
+    if path.is_empty() {
+        return;
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => crate::log::info(&format!("丢弃静音分轨：{}", result.name)),
+        Err(e) => crate::log::warn(&format!("删除静音分轨失败（{path}）：{e}")),
+    }
+}
+
 /// 停止录音:置停止标志 → 停流(回调随之结束,通道断开)→ join 各 worker
-/// (worker 收完残留并封口)→ 汇总所有分轨结果返回。WAV / Opus 均为成品,无需再转录。
+/// (worker 收完残留并封口)→ 过滤静音分轨 → 汇总有效结果返回。
+/// WAV / Opus 均为成品,无需再转录。
 pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
     app.stop.store(true, Ordering::Relaxed);
     let mut guard = match app.sessions.lock() {
@@ -610,12 +659,56 @@ pub fn stop_and_finalize(app: &RecordingState) -> Vec<RecordResult> {
         Err(p) => std::mem::take(&mut *p.into_inner()),
     };
     results.extend(sessions.into_iter().map(|s| s.finish()));
-    results
+
+    let total = results.len();
+    let kept: Vec<RecordResult> = results
+        .into_iter()
+        .filter(|r| {
+            if has_audible_sound(r) {
+                true
+            } else {
+                discard_silent_track(r);
+                false
+            }
+        })
+        .collect();
+    if kept.len() != total {
+        crate::log::info(&format!("已忽略 {} 路静音分轨", total - kept.len()));
+    }
+    // 全程无声音时把空的会话目录也收掉，避免留下空文件夹。
+    if kept.is_empty()
+        && let Ok(mut entries) = std::fs::read_dir(&app.session_dir)
+        && entries.next().is_none()
+    {
+        let _ = std::fs::remove_dir(&app.session_dir);
+    }
+    kept
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 纯静音与极微弱底噪都不算有效声音；有明确采样时才认作可保存录音。
+    #[test]
+    fn silent_samples_are_not_audible() {
+        assert!(!block_has_audible_sound(&[0.0; 480]));
+        assert!(!block_has_audible_sound(&vec![0.0001; 480]));
+        assert!(block_has_audible_sound(&[0.0, 0.02, 0.0]));
+        let silent = RecordResult {
+            name: "静音设备".into(),
+            wav: String::new(),
+            opus: String::new(),
+            duration: 10.0,
+            audible_secs: 0.0,
+        };
+        let audible = RecordResult {
+            audible_secs: 0.2,
+            ..silent.clone()
+        };
+        assert!(!has_audible_sound(&silent));
+        assert!(has_audible_sound(&audible));
+    }
 
     /// 交替的 6% / 14% 瞬时峰值经平滑后应保持在同一档位,不再频繁切换位数。
     #[test]

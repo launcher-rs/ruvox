@@ -17,6 +17,8 @@ pub struct RecordResult {
     pub wav: String,  // WAV 文件路径
     pub opus: String, // Opus 文件路径(可能为空)
     pub duration: f64,
+    /// 超过可闻阈值的音频时长(秒)；为 0 表示全程静音、不应保存为录音。
+    pub audible_secs: f64,
 }
 
 /// 一条录制历史记录,持久化到配置文件(`%APPDATA%\ruvox\history.json`)。

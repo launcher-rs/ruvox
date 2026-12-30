@@ -10,6 +10,7 @@
 //! - `mix`:多设备分轨混音(停止后合成单文件)
 //! - `resample`:重采样
 //! - `history`:录制历史持久化
+//! - `player`:内置录音回放（rgpui-audio）
 
 pub mod capture;
 pub mod config;
@@ -18,6 +19,7 @@ pub mod encode;
 pub mod history;
 pub mod mix;
 pub mod pipeline;
+pub mod player;
 pub mod resample;
 
 pub use config::{CaptureSource, OutputFormat, Settings, load_settings, save_settings};
@@ -30,3 +32,4 @@ pub use pipeline::{
     RecordingState, start_recording, start_recording_all_inputs, start_recording_all_outputs,
     stop_and_finalize,
 };
+pub use player::{BuiltInPlayer, PlaybackState};
