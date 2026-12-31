@@ -1,0 +1,117 @@
+# 正式版本发布：推 `v*` tag 触发，校验版本后自动编译 Windows 产物并上传同名 Release。
+# 不提供滚动 `latest` 构建：开发版产物只留在 verify.yml 的 Actions artifacts（7 天），
+# 避免抢占 /releases/latest 影响应用内更新检查，或让用户误下载开发包。
+# 产物名固定 `ruvox-windows-x86_64.zip`（与 docs/RELEASING.md 约定一致）。
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+# 发版串行：连续打 tag 时排队等上一个跑完，避免 Release 创建/上传互相干扰。
+# 故意 cancel-in-progress=false：跑到一半的发版不能被取消，宁可排队等上一个结束。
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # 先建好目标 Release，构建 job 只管往里传附件；同时校验 tag 与 Cargo.toml 版本一致。
+  prepare:
+    name: 准备 Release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验版本并定发布目标
+        id: plan
+        shell: bash
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          tag="$REF"
+          # 校验 tag 与 exe 内置版本一致：只改 Cargo.toml 不改建 lock 或打错 tag，
+          # 会发出标着新版本、实际 --version 却是旧版本的包，宁可在这里挡住。
+          crate=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          if [ "${tag#v}" != "$crate" ]; then
+            echo "::error::标签 $tag 与 Cargo.toml 版本 $crate 不一致：先改版本号（含 Cargo.lock）再打 tag"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: 建目标 Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          # git tag 已由 push 事件存在，这里只补上同名的正式 Release（不勾 draft / prerelease）。
+          # 重复推同一 tag 时只补缺失的 release，不删已有附件。
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$TAG" --title "Ruvox · 拾声 $TAG" \
+            --notes "Ruvox · 拾声 $TAG：Windows x86_64 免安装版，下载 ruvox-windows-x86_64.zip 解压后运行 ruvox.exe 即可（图标嵌入、静态 CRT）。应用内「关于 → 检查更新」会比对版本并提示前往下载。"
+
+  build:
+    name: build + package (windows-x86_64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # 打 tag 推送不会触发 ci.yml（它只监听 main 分支的 push 与 PR），
+      # 所以发版前在这里重跑一遍校验，避免绕过 CI 发出坏包。
+      - name: 格式检查（cargo fmt --check）
+        shell: pwsh
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --release -- -D warnings）
+        shell: pwsh
+        run: cargo clippy --release -- -D warnings
+
+      - name: 单元测试（cargo test --bins）
+        shell: pwsh
+        run: cargo test --bins
+
+      - name: 构建（cargo build --release）
+        shell: pwsh
+        run: cargo build --release
+
+      # 冒烟：GUI 子系统程序必须用 Start-Process -Wait -PassThru 才能拿到真实退出码。
+      - name: 冒烟（--version / --help）
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path -LiteralPath '.\target\release\ruvox.exe').Path
+          foreach ($flag in '--version', '-V', '--help') {
+            $proc = Start-Process -FilePath $exe -ArgumentList $flag -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "冒烟失败：$flag（退出码 $($proc.ExitCode)）" }
+          }
+
+      # 与 docs/RELEASING.md 约定的交付结构一致：exe + README + 许可证。
+      - name: 打包（Windows zip）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'dist', 'stage' | Out-Null
+          Copy-Item -Path 'target\release\ruvox.exe', 'README.md', 'LICENSE-APACHE' -Destination 'stage/'
+          Compress-Archive -Path 'stage/*' -DestinationPath 'dist/ruvox-windows-x86_64.zip'
+
+      # --clobber 覆盖同名旧附件，支持单独重跑本 job。
+      - name: 发布附件
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload '${{ needs.prepare.outputs.tag }}' dist/*.zip --clobber

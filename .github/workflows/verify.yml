@@ -1,0 +1,78 @@
+# 手动验证（仅 workflow_dispatch）：发版前对当前分支做全量校验、构建、冒烟、单测与打包。
+#
+# 单独成文件，避免与 ci.yml（push / PR 检查）及 release.yml（v* tag 正式发版）
+# 的入口混在一起，点错就发版。
+#
+# 本工作流只产出 Actions artifacts（保留 7 天），不创建/更新任何 GitHub Release：
+# 滚动 latest 会抢占 /releases/latest，影响应用内更新检查；且开发版与正式版
+# 同版本号，用户容易误当作正式安装包下载。对外安装包一律由 release.yml 生成。
+name: verify
+
+on:
+  workflow_dispatch:
+
+# 同一分支的新提交会取消进行中的旧跑，省 runner 时长。
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: verify (windows-x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 格式检查（cargo fmt --check）
+        shell: pwsh
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        shell: pwsh
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 构建（cargo build --release）
+        shell: pwsh
+        run: cargo build --release
+
+      # 冒烟：GUI 子系统程序必须用 Start-Process -Wait -PassThru 才能拿到真实退出码。
+      - name: 冒烟（--version / --help）
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path -LiteralPath '.\target\release\ruvox.exe').Path
+          foreach ($flag in '--version', '-V', '--help') {
+            $proc = Start-Process -FilePath $exe -ArgumentList $flag -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "冒烟失败：$flag（退出码 $($proc.ExitCode)）" }
+          }
+
+      - name: 单元测试（cargo test --bins）
+        shell: pwsh
+        run: cargo test --bins
+
+      # 与 release.yml 保持同名同结构，便于对照验证正式安装包布局。
+      - name: 打包（Windows zip）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'dist', 'stage' | Out-Null
+          Copy-Item -Path 'target\release\ruvox.exe', 'README.md', 'LICENSE-APACHE' -Destination 'stage/'
+          Compress-Archive -Path 'stage/*' -DestinationPath 'dist/ruvox-windows-x86_64.zip'
+
+      - name: 上传构建产物（Actions artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: ruvox-windows-x86_64
+          path: dist/ruvox-windows-x86_64.zip
+          retention-days: 7

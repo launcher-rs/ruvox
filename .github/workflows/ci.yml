@@ -1,0 +1,79 @@
+# 持续集成（仅 Windows）：push main / PR / 手动触发，依次做格式、lint、构建、冒烟与单测。
+#
+# Ruvox 目前仅支持 Windows（WASAPI 回环捕获、注册表开机自启、WinHTTP 更新检查），
+# 因此不设 Linux/macOS 矩阵，也不引入交叉编译依赖；单 job 顺序执行，
+# 让 clippy 与 cargo build --release 复用同一份 release 依赖编译结果。
+#
+# 与 Rupix 的差异：Rupix 在 Linux 跑通用 lint、Windows 再补 cfg(windows) 检查；
+# Ruvox 的所有代码路径都在 Windows 下编译，单平台一次跑全即可覆盖。
+# 依赖中虽含 bindgen，但它仅在 macOS 目标下启用（见 rgpui 的 Cargo.toml），
+# 故 Windows runner 无需安装 LLVM/libclang；静态 CRT 由 .cargo/config.toml 自带。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支的新提交会取消进行中的旧跑，省 runner 时长。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt + clippy + build + test (windows-x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: 格式检查（cargo fmt --check）
+        shell: pwsh
+        run: cargo fmt --check
+
+      - name: 静态检查（cargo clippy --all-targets -- -D warnings）
+        shell: pwsh
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 构建（cargo build --release）
+        shell: pwsh
+        run: cargo build --release
+
+      # 冒烟：--version / --help 必须立刻正常退出。
+      # release 档带 windows_subsystem="windows"，属 GUI 子系统程序：
+      # pwsh 里 `& exe` 不等待退出也不写 $LASTEXITCODE，
+      # 必须用 Start-Process -Wait -PassThru 拿真实退出码。
+      - name: 冒烟（--version / --help）
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path -LiteralPath '.\target\release\ruvox.exe').Path
+          foreach ($flag in '--version', '-V', '--help') {
+            $proc = Start-Process -FilePath $exe -ArgumentList $flag -NoNewWindow -Wait -PassThru
+            if ($proc.ExitCode -ne 0) { throw "冒烟失败：$flag（退出码 $($proc.ExitCode)）" }
+          }
+
+      # 单测与本地 docs/RELEASING.md 的检查命令一致，默认 test 档最快。
+      - name: 单元测试（cargo test --bins）
+        shell: pwsh
+        run: cargo test --bins
+
+      # 产物体积：仅作信息记录，便于观察 release 档（opt-level="z" + fat LTO）是否生效。
+      - name: 产物信息
+        shell: pwsh
+        run: |
+          $exe = Get-Item -LiteralPath '.\target\release\ruvox.exe'
+          Write-Output "ruvox.exe 大小：$([math]::Round($exe.Length / 1KB, 1)) KB"

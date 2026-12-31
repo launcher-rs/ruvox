@@ -9,11 +9,6 @@
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-```
-
-发版前另外确认 release 档能编译：
-
-```bash
 cargo build --release
 ```
 
@@ -29,9 +24,22 @@ git tag v0.3.0
 git push origin v0.3.0
 ```
 
-- 在 GitHub 上创建对应的 **正式 Release**（不要勾 `draft` / `prerelease`），
-  上传 Windows 产物 `ruvox-windows-x86_64.zip`（内含 `ruvox.exe`）。
+- 推送 `v*` tag 会触发 `.github/workflows/release.yml`：校验 tag 与 `Cargo.toml` 版本一致后，
+  自动创建 **正式 Release**（不勾 `draft` / `prerelease`）并上传 `ruvox-windows-x86_64.zip`
+  （内含 `ruvox.exe`、`README.md`、`LICENSE-APACHE`），无需手工建 Release 或传附件。
   只有正式 Release 会被 `/releases/latest` 返回，从而被应用内更新检查识别。
+
+## 2.1 GitHub Actions 工作流
+
+目前仅支持 Windows，三个工作流均跑在 `windows-latest`：
+
+| 工作流 | 触发方式 | 作用 |
+| --- | --- | --- |
+| `ci.yml` | push `main` / PR / 手动 | `fmt`、`clippy`、`build --release`、`--version`/`--help` 冒烟、单测 |
+| `release.yml` | push `v*` tag | 版本校验 + 正式 Release + 上传 `ruvox-windows-x86_64.zip` |
+| `verify.yml` | 手动 | 发版前全量校验并产出 Actions artifacts（保留 7 天），不发布 Release |
+
+冒烟依赖 `ruvox --version` / `--help` 立即打印版本或用法并退出，不会占用单实例锁或启动界面。
 
 ## 3. 应用内检查更新机制
 
@@ -57,5 +65,5 @@ git push origin v0.3.0
 1. 更新 `Cargo.toml` 的 `version`（同步 `Cargo.lock`）；
 2. 在 `CHANGELOG.md` 补上本次版本条目与日期；
 3. 推送 `main`，确认本地检查全部通过；
-4. 打与版本号一致的 tag 并推送，创建正式 Release 并上传 Windows zip；
+4. 打与版本号一致的 tag 并推送，等待 `release.yml` 自动创建正式 Release 并上传 Windows zip；
 5. 下载产物冒烟：启动 → 录制一次 → 停止 → 打开「关于」页检查更新，确认能识别新版本。
