@@ -2,7 +2,7 @@
 
 <img src="assets/logo.png" width="128" alt="Ruvox logo" />
 
-> **Ruvox（拾声）是一款基于 Rust 与 rgpui 构建的轻量级 Windows 录音工具，用于快速拾取系统正在播放的声音。**
+> **Ruvox（拾声）是一款基于 Rust 与 rgpui 构建的轻量级 Windows 录音工具，用于快速录制系统正在播放的声音。**
 
 ## 功能特性
 
