@@ -20,6 +20,21 @@ use rgpui::{
 use rgpui_platform::application;
 
 fn main() {
+    // 命令行快速校验：--version / -V / --help 直接输出信息并退出，供 CI 冒烟验证 exe 可运行；
+    // 放在单实例互斥锁之前，避免占用锁或启动 GUI 与托盘。
+    match std::env::args().nth(1).as_deref() {
+        Some("-V" | "--version") => {
+            println!("Ruvox · 拾声 {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        Some("-h" | "--help") => {
+            println!(
+                "Ruvox · 拾声\n用法：ruvox [-V|--version] [-h|--help]\n无参数时启动主窗口并常驻托盘。"
+            );
+            return;
+        }
+        _ => {}
+    }
     // 防止多开:已有实例运行时不重复启动,而是唤起它的窗口后退出。
     if !single_instance::acquire() {
         single_instance::request_show_window();
