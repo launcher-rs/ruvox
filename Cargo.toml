@@ -10,7 +10,7 @@ cpal = "0.18.1"
 # 1.9.x 收敛框架级热更新通道、打通外部 surface 与视频互操作、新增 rgpui-tui；
 # 公开 API 向后兼容，1.9.0 起 prompt_for_paths 返回 PickedPath（本项目未用文件选择器）。
 # effects 特性开启 rgpui 内建极光/脉冲等装饰特效（Aurora 等），无需新增依赖。
-rgpui = { version = "1.9.4", features = ["effects"] }
+rgpui = { version = "1.9.5", features = ["effects"] }
 rgpui-platform = "1.9.2"
 # 内置录音回放：rgpui 家族音频运行时，cpal-backend 提供真实输出与 ruzora 解码，
 # 支持直接播放本应用产出的 Ogg-Opus / WAV，无需唤起系统默认播放器。

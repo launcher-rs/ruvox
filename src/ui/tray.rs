@@ -65,36 +65,28 @@ pub fn setup(cx: &mut App, main_view: Rc<RefCell<Option<Entity<RecorderApp>>>>) 
     });
 
     // 托盘右键菜单动作。
-    // rgpui-windows 在 TrackPopupMenu 模态循环期间持有 tray 的 RefCell 可变借用，
-    // 菜单回调里若同步切换托盘图标/提示或退出，会触发 RefCell already borrowed panic；
-    // 因此把动作投递到菜单关闭后的下一轮主线程循环再执行。
-    cx.on_tray_menu_action(move |id, cx| {
-        let id = id.to_string();
-        let main_view = main_view.clone();
-        cx.spawn(async move |app_cx| {
-            app_cx.update(|cx| match id.as_str() {
-                ID_SHOW => show_window(cx),
-                ID_TOGGLE_RECORD => {
-                    if let Some(view) = main_view.borrow().as_ref() {
-                        log::info("从托盘菜单切换录制状态");
-                        cx.update_entity(view, |app, view_cx| app.on_toggle_record(view_cx));
-                    }
-                }
-                ID_CHECK_UPDATE => {
-                    if let Some(view) = main_view.borrow().as_ref() {
-                        log::info("从托盘菜单触发检查更新");
-                        show_window(cx);
-                        cx.update_entity(view, |app, view_cx| app.on_check_update(view_cx));
-                    }
-                }
-                ID_QUIT => {
-                    log::info("从托盘菜单退出");
-                    cx.quit();
-                }
-                _ => {}
-            });
-        })
-        .detach();
+    // rgpui-windows 1.9.3 起把菜单构建与模态循环拆开，弹出期间不再持有 tray 借用，
+    // 因此回调里可直接切换图标/提示或退出，无需再延迟到下一轮主线程循环。
+    cx.on_tray_menu_action(move |id, cx| match id.as_ref() {
+        ID_SHOW => show_window(cx),
+        ID_TOGGLE_RECORD => {
+            if let Some(view) = main_view.borrow().as_ref() {
+                log::info("从托盘菜单切换录制状态");
+                cx.update_entity(view, |app, view_cx| app.on_toggle_record(view_cx));
+            }
+        }
+        ID_CHECK_UPDATE => {
+            if let Some(view) = main_view.borrow().as_ref() {
+                log::info("从托盘菜单触发检查更新");
+                show_window(cx);
+                cx.update_entity(view, |app, view_cx| app.on_check_update(view_cx));
+            }
+        }
+        ID_QUIT => {
+            log::info("从托盘菜单退出");
+            cx.quit();
+        }
+        _ => {}
     });
 }
 

@@ -53,6 +53,10 @@
   避免单实例 `CreateMutexW` / `CreateEventW` 依赖其他 crate 间接传递特性
 - 全仓执行 `cargo fmt`，满足提交前的格式检查要求
 - 录制管线中的编码 / 流异常由 `eprintln!` 改为写入诊断日志，便于 release（无控制台）下取证
+- 执行 `cargo update` 升级至 rgpui 家族最新补丁：`rgpui` 1.9.4 → 1.9.5、
+  `rgpui-windows` 1.9.2 → 1.9.3、`rgpui-linux` 1.9.2 → 1.9.3、`rgpui-macos` 1.9.3 → 1.9.4，
+  同步刷新其余兼容依赖；因 `rgpui-windows 1.9.3` 已修复托盘右键菜单 `RefCell` 重入 panic，
+  移除 `src/ui/tray.rs` 中延迟投递菜单动作的临时规避
 
 ### Fixed
 
