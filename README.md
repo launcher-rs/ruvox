@@ -3,29 +3,6 @@
 <img src="assets/logo.png" width="128" alt="Ruvox logo" />
 
 > **Ruvox（拾声）是一款基于 Rust 与 rgpui 构建的轻量级 Windows 录音工具，用于快速拾取系统正在播放的声音。**
->
-> **Ruvox — A lightweight recording tool built with Rust and rgpui.**
-
-## 名字含义
-
-**拾声 = 拾取 + 声音**
-
-- **拾**：拾取、收集、留存。从声卡输出中拾取一段声音。
-- **声**：声音、所闻之声。系统正在播放的音频、会议、音乐、一瞬间的声音内容。
-
-英文名 **Ruvox = Ru + Vox**：
-
-- **Ru**：家族统一品牌前缀（与 Rupix 的 `Ru` 相同）。
-- **Vox**：拉丁语 *vox*，声音、嗓音；现代产品命名中常用来表达 Voice / Audio / Sound。
-
-> **以波形承载声音，以拾取留住所闻。**
->
-> **听到 → 录制 → 留存**
-
-与 **Rupix / 拾景**（拾取所见）对应：
-
-> 拾景 —— 拾取所见
-> 拾声 —— 拾取所闻
 
 ## 功能特性
 
